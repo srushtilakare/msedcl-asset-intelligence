@@ -1,0 +1,80 @@
+# Simplified 22-column MSEDCL Asset Inventory Excel mapping.
+# Workbook contains a single operational worksheet: "Asset Inventory".
+
+version: "2.0"
+
+columns:
+  - key: "asset_id"
+    header: "Asset ID"
+    width: 16
+  - key: "substation_name"
+    header: "Substation Name"
+    width: 22
+  - key: "substation_code"
+    header: "Substation Code"
+    width: 16
+  - key: "feeder_name"
+    header: "Feeder Name"
+    width: 22
+  - key: "feeder_code"
+    header: "Feeder Code"
+    width: 16
+  - key: "predicted_asset_class"
+    header: "Predicted Class"
+    width: 20
+  - key: "detection_confidence"
+    header: "Detection Confidence"
+    width: 20
+    number_format: "0.00%"
+  - key: "classification_confidence"
+    header: "Classification Confidence"
+    width: 22
+    number_format: "0.00%"
+  - key: "pole_material"
+    header: "Pole Material"
+    width: 16
+  - key: "material_confidence"
+    header: "Material Confidence"
+    width: 20
+    number_format: "0.00%"
+  - key: "latitude"
+    header: "Latitude"
+    width: 16
+    number_format: "0.00000000"
+  - key: "longitude"
+    header: "Longitude"
+    width: 16
+    number_format: "0.00000000"
+  - key: "coordinate_quality_score"
+    header: "Coordinate Quality Score"
+    width: 22
+    number_format: "0.000"
+  - key: "pole_image"
+    header: "Pole Image"
+    width: 24
+    is_image: true
+  - key: "top_view_image"
+    header: "Top View Image"
+    width: 24
+    is_image: true
+  - key: "source_video"
+    header: "Source Video"
+    width: 28
+  - key: "source_srt"
+    header: "Source SRT"
+    width: 28
+  - key: "source_frame_index"
+    header: "Source Frame Index"
+    width: 18
+  - key: "global_frame_index"
+    header: "Global Frame Index"
+    width: 18
+  - key: "recording_timestamp"
+    header: "Recording Timestamp"
+    width: 24
+  - key: "review_required"
+    header: "Review Required"
+    width: 16
+  - key: "review_reason"
+    header: "Review Reason"
+    width: 42

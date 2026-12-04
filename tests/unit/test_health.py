@@ -1,7 +1,14 @@
 
+import pytest
 from fastapi.testclient import TestClient
 
 from backend.app.main import app
+
+
+@pytest.fixture(autouse=True)
+def _isolate_lifespan(monkeypatch):
+    monkeypatch.setattr("backend.app.main.initialize_database", lambda: None)
+    monkeypatch.setattr("backend.app.main.recover_interrupted_jobs", lambda _db: 0)
 
 
 def test_root_endpoint():

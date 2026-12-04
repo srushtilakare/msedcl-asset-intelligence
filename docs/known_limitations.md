@@ -1,0 +1,9 @@
+# Known Limitations
+
+1. **Trained Models Not Included**: `pole_detector.pt` and `pole_classifier.pth` (plus the ConvNeXt-Tiny `architecture_module`) are external proprietary artifacts not bundled in this repository. Complete inference blocks cleanly until provided.
+2. **Multi-Video Physical Merging on Real Data**: Physical stream-copy concatenation (`ffmpeg -f concat`) has been verified on multi-clip synthetic videos with spaces in paths; only one real DJI clip (`DJI_20261015103036_0002_D.MP4`) is currently present in `data/raw/Video`, so multi-clip physical concatenation on real DJI Mavic 4 Pro footage still requires a multi-clip real survey run.
+3. **Geolocation Accuracy**: The initial neighbouring GPS consistency strategy derives coordinates from drone GPS clusters near the selected top-view observation. Without camera intrinsics, gimbal orientation, DEM elevation, or field survey ground truth, coordinates are tagged `estimated` or `requires_review` and never claimed to be meter-accurate pole base positions.
+4. **Browser HEVC Playback**: Many browsers cannot natively decode 4K 10-bit HEVC (`yuv420p10le`) MP4 files. Users can download the authoritative merged MP4 or click **Generate H.264 Preview** to create a browser-playable preview copy.
+5. **Tracking Algorithm Scope**: `ByteTrackStyleTracker` is a pure-NumPy two-stage IoU + constant-velocity tracker with exact Hungarian bipartite assignment modeled on ByteTrack (rather than external `lap` + 8-DOF Kalman Filter ByteTrack).
+6. **Official MSEDCL Excel Template**: Export column headers are mapped via `configs/excel_mapping.yaml` using an internal inventory format until an official MSEDCL import template is supplied.
+7. **Local Single-User Security Posture**: Default local execution binds to `127.0.0.1` without authentication. Production network deployment requires TLS, authentication, RBAC, and `ALLOWED_INPUT_ROOTS` configuration.

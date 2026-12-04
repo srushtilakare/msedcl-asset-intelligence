@@ -1,0 +1,927 @@
+"""Database persistence repository for pipeline jobs, sessions, assets, reviews, and exports."""
+
+from __future__ import annotations
+
+import json
+from datetime import datetime, timezone
+from pathlib import Path
+from typing import Any
+
+from sqlalchemy import delete, select
+from sqlalchemy.orm import Session, selectinload
+
+from backend.app.database.models import (
+    AttributePredictionRecord,
+    ClassificationResultRecord,
+    DetectedAssetTrack,
+    ExportArtifact,
+    Feeder,
+    GeolocationEstimate,
+    PhysicalAsset,
+    ProcessingJob,
+    ProcessingStageResult,
+    RecordingSessionRecord,
+    ReviewRecord,
+    SelectedObservation,
+    SourceFile,
+    Substation,
+    SurveyRun,
+    SurveyWorkspace,
+    VideoSrtPairRecord,
+)
+
+
+def utc_now() -> datetime:
+    return datetime.now(timezone.utc)
+
+
+def get_survey_context(db: Session, survey_run_id: str) -> dict[str, Any] | None:
+    """Fetch SurveyRun along with Workspace, Feeder, and Substation hierarchy."""
+    stmt = (
+        select(SurveyRun)
+        .where(SurveyRun.id == survey_run_id)
+        .options(
+            selectinload(SurveyRun.workspace)
+            .selectinload(SurveyWorkspace.feeder)
+            .selectinload(Feeder.substation)
+        )
+    )
+    run = db.scalars(stmt).first()
+    if run is None:
+        return None
+    ws = run.workspace
+    feeder = ws.feeder
+    sub = feeder.substation
+    return {
+        "survey_run": run,
+        "workspace": ws,
+        "feeder": feeder,
+        "substation": sub,
+    }
+
+
+def ensure_cli_survey_run(
+    db: Session,
+    substation_name: str = "Default Substation",
+    substation_code: str = "SUB-DEFAULT",
+    feeder_name: str = "Default Feeder",
+    feeder_code: str = "FDR-DEFAULT",
+    network_type: str = "HT",
+    survey_name: str | None = None,
+    source_folder: str | None = None,
+) -> SurveyRun:
+    """Ensure a Substation -> Feeder -> Workspace -> SurveyRun exists for CLI execution."""
+    sub = db.scalars(select(Substation).where(Substation.name == substation_name)).first()
+    if sub is None:
+        sub = Substation(name=substation_name, code=substation_code)
+        db.add(sub)
+        db.commit()
+        db.refresh(sub)
+
+    feeder = db.scalars(
+        select(Feeder).where(Feeder.substation_id == sub.id, Feeder.name == feeder_name)
+    ).first()
+    if feeder is None:
+        feeder = Feeder(substation_id=sub.id, name=feeder_name, code=feeder_code)
+        feeder.workspaces = [
+            SurveyWorkspace(network_type="HT"),
+            SurveyWorkspace(network_type="LT"),
+        ]
+        db.add(feeder)
+        db.commit()
+        db.refresh(feeder)
+
+    net = network_type.upper()
+    ws = db.scalars(
+        select(SurveyWorkspace).where(
+            SurveyWorkspace.feeder_id == feeder.id,
+            SurveyWorkspace.network_type == net,
+        )
+    ).first()
+    if ws is None:
+        raise ValueError(f"Workspace for network_type '{net}' not found.")
+
+    run_name = survey_name or f"CLI Survey {datetime.now(timezone.utc).strftime('%Y%m%d_%H%M%S')}"
+    run = SurveyRun(
+        workspace_id=ws.id,
+        name=run_name,
+        source_folder=source_folder,
+        status="created",
+    )
+    db.add(run)
+    db.commit()
+    db.refresh(run)
+    return run
+
+
+def register_source_folder(db: Session, survey_run_id: str, folder_path: str) -> SurveyRun:
+    run = db.get(SurveyRun, survey_run_id)
+    if run is None:
+        raise ValueError(f"SurveyRun not found: {survey_run_id}")
+    run.source_folder = str(Path(folder_path).expanduser().resolve())
+    db.commit()
+    db.refresh(run)
+    return run
+
+
+def create_processing_job(
+    db: Session,
+    survey_run_id: str,
+    mode: str,
+    device: str,
+    sample_interval: int,
+    stage_names: list[str],
+    config_dict: dict[str, Any] | None = None,
+) -> ProcessingJob:
+    job = ProcessingJob(
+        survey_run_id=survey_run_id,
+        mode=mode,
+        status="running",
+        device=device,
+        sample_interval=sample_interval,
+        config_json=json.dumps(config_dict, ensure_ascii=False) if config_dict else None,
+        started_at=utc_now(),
+    )
+    db.add(job)
+    db.flush()
+
+    for idx, sname in enumerate(stage_names, start=1):
+        db.add(
+            ProcessingStageResult(
+                job_id=job.id,
+                survey_run_id=survey_run_id,
+                stage_name=sname,
+                stage_order=idx,
+                status="pending",
+            )
+        )
+    db.commit()
+    db.refresh(job)
+    return job
+
+
+def update_stage_result(
+    db: Session,
+    job_id: str,
+    stage_name: str,
+    status: str,
+    progress_percent: float | None = None,
+    input_refs: dict | None = None,
+    output_refs: dict | None = None,
+    stats: dict | None = None,
+    warnings: list | None = None,
+    error_details: str | None = None,
+    mark_started: bool = False,
+    mark_completed: bool = False,
+) -> ProcessingStageResult:
+    stage = db.scalars(
+        select(ProcessingStageResult).where(
+            ProcessingStageResult.job_id == job_id,
+            ProcessingStageResult.stage_name == stage_name,
+        )
+    ).first()
+    if stage is None:
+        raise ValueError(f"Stage '{stage_name}' not found for job {job_id}")
+
+    stage.status = status
+    if progress_percent is not None:
+        stage.progress_percent = progress_percent
+    if input_refs is not None:
+        stage.input_refs_json = json.dumps(input_refs, ensure_ascii=False)
+    if output_refs is not None:
+        stage.output_refs_json = json.dumps(output_refs, ensure_ascii=False)
+    if stats is not None:
+        stage.stats_json = json.dumps(stats, ensure_ascii=False)
+    if warnings is not None:
+        stage.warnings_json = json.dumps(warnings, ensure_ascii=False)
+    if error_details is not None:
+        stage.error_details = error_details
+    if mark_started and stage.started_at is None:
+        stage.started_at = utc_now()
+    if mark_completed:
+        stage.completed_at = utc_now()
+
+    db.commit()
+    db.refresh(stage)
+    return stage
+
+
+def update_job_status(
+    db: Session,
+    job_id: str,
+    status: str,
+    current_stage: str | None = None,
+    progress_percent: float | None = None,
+    error_message: str | None = None,
+    mark_completed: bool = False,
+) -> ProcessingJob:
+    job = db.get(ProcessingJob, job_id)
+    if job is None:
+        raise ValueError(f"ProcessingJob not found: {job_id}")
+    job.status = status
+    if current_stage is not None:
+        job.current_stage = current_stage
+    if progress_percent is not None:
+        job.progress_percent = progress_percent
+    if error_message is not None:
+        job.error_message = error_message
+    if mark_completed:
+        job.completed_at = utc_now()
+
+    run = db.get(SurveyRun, job.survey_run_id)
+    if run is not None:
+        run.status = status
+
+    db.commit()
+    db.refresh(job)
+    return job
+
+
+def get_job_with_stages(db: Session, job_id: str) -> ProcessingJob | None:
+    """Fetch a ProcessingJob with its ordered stage results eagerly loaded."""
+    stmt = (
+        select(ProcessingJob)
+        .where(ProcessingJob.id == job_id)
+        .options(selectinload(ProcessingJob.stages))
+    )
+    return db.scalars(stmt).first()
+
+
+def is_job_cancel_requested(db: Session, job_id: str) -> bool:
+    db.expire_all()
+    job = db.get(ProcessingJob, job_id)
+    return bool(job and job.cancel_requested)
+
+
+def save_source_files_and_pairs(
+    db: Session,
+    survey_run_id: str,
+    scan_report: dict,
+    video_metadata_map: dict[str, Any] | None = None,
+    srt_reports_map: dict[str, Any] | None = None,
+) -> dict[int, VideoSrtPairRecord]:
+    """Replace and persist source files and video-SRT pairs for a survey run."""
+    db.execute(delete(VideoSrtPairRecord).where(VideoSrtPairRecord.survey_run_id == survey_run_id))
+    db.execute(delete(SourceFile).where(SourceFile.survey_run_id == survey_run_id))
+    db.flush()
+
+    pair_map: dict[int, VideoSrtPairRecord] = {}
+    for pair in scan_report.get("pairs") or []:
+        v_path = str(Path(pair["video_path"]).resolve())
+        s_path = str(Path(pair["srt_path"]).resolve())
+        v_meta = (video_metadata_map or {}).get(v_path)
+        s_rep = (srt_reports_map or {}).get(s_path)
+
+        v_file = SourceFile(
+            survey_run_id=survey_run_id,
+            file_type="video",
+            filename=Path(v_path).name,
+            file_path=v_path,
+            file_size_bytes=int(Path(v_path).stat().st_size) if Path(v_path).exists() else 0,
+            recording_timestamp=pair.get("recording_timestamp"),
+            validation_status="valid",
+            metadata_json=json.dumps(v_meta.to_dict() if hasattr(v_meta, "to_dict") else v_meta) if v_meta else None,
+        )
+        s_file = SourceFile(
+            survey_run_id=survey_run_id,
+            file_type="srt",
+            filename=Path(s_path).name,
+            file_path=s_path,
+            file_size_bytes=int(Path(s_path).stat().st_size) if Path(s_path).exists() else 0,
+            recording_timestamp=pair.get("recording_timestamp"),
+            validation_status=s_rep.status if hasattr(s_rep, "status") else "valid",
+            metadata_json=json.dumps(s_rep.to_dict() if hasattr(s_rep, "to_dict") else s_rep) if s_rep else None,
+        )
+        db.add_all([v_file, s_file])
+        db.flush()
+
+        pair_rec = VideoSrtPairRecord(
+            survey_run_id=survey_run_id,
+            pair_index=int(pair["pair_id"]),
+            filename=pair["filename"],
+            video_file_id=v_file.id,
+            srt_file_id=s_file.id,
+            video_path=v_path,
+            srt_path=s_path,
+            recording_timestamp=pair.get("recording_timestamp"),
+            status="valid",
+        )
+        db.add(pair_rec)
+        db.flush()
+        pair_map[int(pair["pair_id"])] = pair_rec
+
+    db.commit()
+    return pair_map
+
+
+def save_recording_sessions(
+    db: Session,
+    survey_run_id: str,
+    session_manifest: dict,
+    pair_map: dict[int, VideoSrtPairRecord],
+) -> dict[str, RecordingSessionRecord]:
+    """Persist recording sessions and link video-SRT pairs."""
+    db.execute(
+        delete(RecordingSessionRecord).where(RecordingSessionRecord.survey_run_id == survey_run_id)
+    )
+    db.flush()
+
+    session_records: dict[str, RecordingSessionRecord] = {}
+    for sess in session_manifest.get("sessions") or []:
+        rec = RecordingSessionRecord(
+            survey_run_id=survey_run_id,
+            session_code=sess["session_id"],
+            session_index=int(sess["session_index"]),
+            start_time=sess.get("start_time"),
+            end_time=sess.get("end_time"),
+            total_duration_seconds=float(sess.get("total_duration_seconds", 0.0)),
+            total_frames=int(sess.get("total_frames", 0)),
+            stream_copy_compatible=bool(sess.get("stream_copy_compatible", True)),
+            status="validated",
+            manifest_json=json.dumps(sess, ensure_ascii=False),
+        )
+        db.add(rec)
+        db.flush()
+        for clip in sess.get("clips") or []:
+            pid = clip.get("pair_id")
+            if pid in pair_map:
+                pair_map[pid].session_id = rec.id
+        session_records[sess["session_id"]] = rec
+
+    db.commit()
+    return session_records
+
+
+def update_session_artifacts(
+    db: Session,
+    session_record_id: str,
+    merged_video_path: str | None = None,
+    master_srt_path: str | None = None,
+    master_telemetry_path: str | None = None,
+    frame_mapping_path: str | None = None,
+    status: str | None = None,
+) -> None:
+    rec = db.get(RecordingSessionRecord, session_record_id)
+    if rec is None:
+        return
+    if merged_video_path is not None:
+        rec.merged_video_path = merged_video_path
+    if master_srt_path is not None:
+        rec.master_srt_path = master_srt_path
+    if master_telemetry_path is not None:
+        rec.master_telemetry_path = master_telemetry_path
+    if frame_mapping_path is not None:
+        rec.frame_mapping_path = frame_mapping_path
+    if status is not None:
+        rec.status = status
+    db.commit()
+
+
+def clear_run_inference_results(db: Session, survey_run_id: str) -> None:
+    """Clear previous tracks, physical assets, and export records before re-running inference."""
+    db.execute(delete(ExportArtifact).where(ExportArtifact.survey_run_id == survey_run_id))
+    db.execute(delete(PhysicalAsset).where(PhysicalAsset.survey_run_id == survey_run_id))
+    db.execute(delete(DetectedAssetTrack).where(DetectedAssetTrack.survey_run_id == survey_run_id))
+    db.commit()
+
+
+def save_tracks(
+    db: Session,
+    survey_run_id: str,
+    session_db_id: str | None,
+    tracks: list[Any],
+) -> None:
+    for tr in tracks:
+        db.add(
+            DetectedAssetTrack(
+                survey_run_id=survey_run_id,
+                session_id=session_db_id,
+                track_number=tr.track_id,
+                start_frame=tr.start_frame,
+                end_frame=tr.end_frame,
+                start_timestamp_ms=tr.start_timestamp_ms,
+                end_timestamp_ms=tr.end_timestamp_ms,
+                hit_count=tr.hit_count,
+                mean_confidence=tr.mean_confidence,
+                max_confidence=tr.max_confidence,
+                is_confirmed=tr.is_confirmed,
+                observations_json=json.dumps([o.to_dict() for o in tr.observations], ensure_ascii=False),
+            )
+        )
+    db.commit()
+
+
+def save_physical_asset_bundle(
+    db: Session,
+    survey_run_id: str,
+    session_db_id: str | None,
+    asset: Any,
+    top_view: Any,
+    cls_view: Any,
+    geo_res: Any,
+    cls_res: Any,
+    attr_results: list[Any],
+    det_model_version: str,
+    commit: bool = True,
+) -> PhysicalAsset:
+    """Persist PhysicalAsset plus selected observations, geolocation, classification, and attributes."""
+    pole_material = next(
+        (
+            a.predicted_value
+            for a in attr_results
+            if a.attribute_name == "pole_material" and a.predicted_value is not None
+        ),
+        None,
+    )
+
+    reasons: list[str] = []
+    if asset.review_required:
+        reasons.extend(asset.review_reasons)
+    if geo_res.review_required and geo_res.review_reason:
+        reasons.append(geo_res.review_reason)
+    if cls_res.review_required and cls_res.review_reason:
+        reasons.append(cls_res.review_reason)
+    review_required = bool(reasons)
+    review_reason = "; ".join(dict.fromkeys(reasons)) if reasons else None
+
+    pa = PhysicalAsset(
+        survey_run_id=survey_run_id,
+        session_id=session_db_id,
+        asset_code=asset.asset_id,
+        supporting_track_ids_json=json.dumps(asset.supporting_track_ids),
+        association_status=asset.association_status,
+        predicted_class=cls_res.predicted_class,
+        detection_confidence=cls_view.detection_confidence,
+        classification_confidence=cls_res.classification_confidence,
+        latitude=geo_res.latitude,
+        longitude=geo_res.longitude,
+        coordinate_method=geo_res.coordinate_method,
+        coordinate_status=geo_res.coordinate_status,
+        coordinate_quality_score=geo_res.coordinate_quality_score,
+        gps_dispersion_meters=geo_res.gps_dispersion_meters,
+        pole_material=pole_material,
+        top_view_image_path=top_view.image_path,
+        classification_image_path=cls_view.image_path,
+        source_video=top_view.source_video,
+        source_srt=geo_res.source_srt,
+        source_frame_index=top_view.source_frame_index,
+        global_frame_index=top_view.frame_index,
+        recording_timestamp=next(
+            (
+                o.telemetry.get("original_recording_timestamp")
+                for o in asset.observations
+                if o.frame_index == top_view.frame_index
+            ),
+            None,
+        ),
+        review_required=review_required,
+        review_reason=review_reason,
+        detection_model_version=det_model_version,
+        classification_model_version=cls_res.model_version,
+    )
+    db.add(pa)
+    db.flush()
+
+    for view in (top_view, cls_view):
+        db.add(
+            SelectedObservation(
+                physical_asset_id=pa.id,
+                view_type=view.view_type,
+                frame_index=view.frame_index,
+                source_frame_index=view.source_frame_index,
+                timestamp_ms=view.timestamp_ms,
+                playback_timestamp=view.playback_timestamp,
+                source_video=view.source_video,
+                bbox_json=json.dumps(view.bounding_box),
+                detection_confidence=view.detection_confidence,
+                suitability_score=view.suitability_score,
+                selection_method=view.selection_method,
+                image_path=view.image_path,
+                evidence_json=json.dumps(view.evidence),
+                requires_review=view.requires_review,
+                review_reason=view.review_reason,
+            )
+        )
+
+    db.add(
+        GeolocationEstimate(
+            physical_asset_id=pa.id,
+            latitude=geo_res.latitude,
+            longitude=geo_res.longitude,
+            coordinate_method=geo_res.coordinate_method,
+            coordinate_status=geo_res.coordinate_status,
+            selected_frame_index=geo_res.selected_frame_index,
+            selected_telemetry_index=geo_res.selected_telemetry_index,
+            source_video=geo_res.source_video,
+            source_srt=geo_res.source_srt,
+            gps_neighbourhood_size=geo_res.gps_neighbourhood_size,
+            gps_repeat_count=geo_res.gps_repeat_count,
+            gps_cluster_size=geo_res.gps_cluster_size,
+            gps_dispersion_meters=geo_res.gps_dispersion_meters,
+            top_view_suitability=geo_res.top_view_suitability,
+            coordinate_quality_score=geo_res.coordinate_quality_score,
+            review_required=geo_res.review_required,
+            review_reason=geo_res.review_reason,
+            diagnostics_json=json.dumps(geo_res.diagnostic_windows),
+        )
+    )
+
+    db.add(
+        ClassificationResultRecord(
+            physical_asset_id=pa.id,
+            predicted_class=cls_res.predicted_class,
+            confidence=cls_res.classification_confidence,
+            probabilities_json=json.dumps(cls_res.probabilities),
+            model_name=cls_res.model_name,
+            model_version=cls_res.model_version,
+            used_top_region=cls_res.used_top_region,
+            observations_used=cls_res.observations_used,
+            contextual_mismatch=cls_res.contextual_mismatch,
+            review_required=cls_res.review_required,
+            review_reason=cls_res.review_reason,
+        )
+    )
+
+    for attr in attr_results:
+        db.add(
+            AttributePredictionRecord(
+                physical_asset_id=pa.id,
+                attribute_name=attr.attribute_name,
+                predicted_value=attr.predicted_value,
+                confidence=attr.confidence,
+                model_name=attr.model_name,
+                model_version=attr.model_version,
+                availability_status=attr.availability_status,
+                supporting_observation=cls_view.image_path,
+                details=attr.details,
+            )
+        )
+
+    if commit:
+        db.commit()
+        db.refresh(pa)
+    else:
+        db.flush()
+    return pa
+
+
+def save_export_artifact(
+    db: Session,
+    survey_run_id: str,
+    fmt: str,
+    file_path: Path,
+    record_count: int,
+    metadata: dict[str, Any] | None = None,
+) -> ExportArtifact:
+    existing = db.scalars(
+        select(ExportArtifact).where(
+            ExportArtifact.survey_run_id == survey_run_id,
+            ExportArtifact.format == fmt,
+        )
+    ).first()
+    size = file_path.stat().st_size if file_path.exists() else 0
+    meta_str = json.dumps(metadata, ensure_ascii=False) if metadata is not None else None
+    if existing is not None:
+        existing.file_path = str(file_path)
+        existing.file_size_bytes = size
+        existing.record_count = record_count
+        if meta_str is not None:
+            existing.metadata_json = meta_str
+        db.commit()
+        db.refresh(existing)
+        return existing
+
+    art = ExportArtifact(
+        survey_run_id=survey_run_id,
+        format=fmt,
+        file_path=str(file_path),
+        file_size_bytes=size,
+        record_count=record_count,
+        metadata_json=meta_str,
+    )
+    db.add(art)
+    db.commit()
+    db.refresh(art)
+    return art
+
+
+def record_manual_review(
+    db: Session,
+    asset_id: str,
+    reviewer: str,
+    decision: str,
+    reviewed_class: str | None = None,
+    reviewed_latitude: float | None = None,
+    reviewed_longitude: float | None = None,
+    reviewed_material: str | None = None,
+    reviewed_top_view_frame: int | None = None,
+    reviewed_classification_view_frame: int | None = None,
+    notes: str | None = None,
+) -> ReviewRecord:
+    asset = db.get(PhysicalAsset, asset_id)
+    if asset is None:
+        raise ValueError(f"PhysicalAsset not found: {asset_id}")
+
+    note_parts: list[str] = []
+    if notes:
+        note_parts.append(notes)
+    if reviewed_top_view_frame is not None:
+        note_parts.append(f"Manual top-view frame override: {reviewed_top_view_frame}")
+    if reviewed_classification_view_frame is not None:
+        note_parts.append(f"Manual classification-view frame override: {reviewed_classification_view_frame}")
+    combined_notes = "; ".join(note_parts) if note_parts else None
+
+    rev = ReviewRecord(
+        physical_asset_id=asset.id,
+        survey_run_id=asset.survey_run_id,
+        reviewer=reviewer,
+        decision=decision,
+        reviewed_class=reviewed_class,
+        reviewed_latitude=reviewed_latitude,
+        reviewed_longitude=reviewed_longitude,
+        reviewed_material=reviewed_material,
+        notes=combined_notes,
+    )
+    db.add(rev)
+
+    if decision in {"approved", "corrected"}:
+        if reviewed_class is not None:
+            asset.predicted_class = reviewed_class
+        if reviewed_latitude is not None and reviewed_longitude is not None:
+            asset.latitude = reviewed_latitude
+            asset.longitude = reviewed_longitude
+            asset.coordinate_status = "verified"
+            asset.coordinate_method = "authorized_human_review"
+        elif decision == "approved" and asset.latitude is not None and asset.longitude is not None:
+            asset.coordinate_status = "verified"
+        if reviewed_material is not None:
+            asset.pole_material = reviewed_material
+        if reviewed_top_view_frame is not None:
+            asset.global_frame_index = reviewed_top_view_frame
+        asset.review_required = False
+        asset.review_reason = None
+    elif decision == "flagged_duplicate":
+        asset.association_status = "potential_duplicate"
+        asset.review_required = True
+        asset.review_reason = combined_notes or "Flagged as potential duplicate asset during manual review."
+    elif decision == "unresolved":
+        asset.review_required = True
+        asset.review_reason = combined_notes or "Marked unresolved during manual review."
+    elif decision == "rejected":
+        asset.review_required = True
+        asset.review_reason = combined_notes or "Rejected during manual review."
+
+    db.commit()
+    db.refresh(rev)
+    return rev
+
+
+def build_asset_export_rows(db: Session, survey_run_id: str) -> list[dict[str, Any]]:
+    """Build canonical export rows (one row per PhysicalAsset) from SQLite."""
+    ctx = get_survey_context(db, survey_run_id)
+    if ctx is None:
+        raise ValueError(f"SurveyRun not found: {survey_run_id}")
+    sub = ctx["substation"]
+    feeder = ctx["feeder"]
+    ws = ctx["workspace"]
+
+    db_assets = db.scalars(
+        select(PhysicalAsset)
+        .where(PhysicalAsset.survey_run_id == survey_run_id)
+        .options(
+            selectinload(PhysicalAsset.attribute_predictions),
+            selectinload(PhysicalAsset.selected_observations),
+        )
+        .order_by(PhysicalAsset.asset_code)
+    ).all()
+
+    rows: list[dict[str, Any]] = []
+    for a in db_assets:
+        mat_attr = next(
+            (ap for ap in a.attribute_predictions if ap.attribute_name == "pole_material"),
+            None,
+        )
+        attrs = {
+            ap.attribute_name: {
+                "value": ap.predicted_value,
+                "confidence": ap.confidence,
+                "status": ap.availability_status,
+            }
+            for ap in a.attribute_predictions
+            if ap.attribute_name != "pole_material"
+        }
+
+        top_obs = next((o for o in a.selected_observations if o.view_type == "top_view"), None)
+        valid_top = bool(a.top_view_image_path)
+        if valid_top and a.top_view_image_path and a.classification_image_path:
+            try:
+                p_top = Path(a.top_view_image_path)
+                p_cls = Path(a.classification_image_path)
+                if p_top.is_file() and p_cls.is_file():
+                    import hashlib
+                    from PIL import Image as PILImage
+
+                    same_bytes = (
+                        hashlib.md5(p_top.read_bytes()).digest()
+                        == hashlib.md5(p_cls.read_bytes()).digest()
+                    )
+                    if same_bytes:
+                        with PILImage.open(p_top) as img:
+                            w, h = img.size
+                        aspect_hw = h / max(1, w)
+                        obs_count = int(
+                            (json.loads(top_obs.evidence_json) if top_obs and top_obs.evidence_json else {}).get(
+                                "observations_count",
+                                1,
+                            )
+                        )
+                        if aspect_hw > 1.65 or (
+                            top_obs is not None
+                            and top_obs.selection_method == "single_observation_fallback"
+                            and aspect_hw > 1.45
+                            and obs_count <= 1
+                        ):
+                            valid_top = False
+            except Exception:
+                pass
+
+        rows.append(
+            {
+                "asset_id": a.asset_code,
+                "substation_name": sub.name,
+                "substation_code": sub.code,
+                "feeder_name": feeder.name,
+                "feeder_code": feeder.code,
+                "network_type": ws.network_type,
+                "survey_run_id": survey_run_id,
+                "predicted_asset_class": a.predicted_class,
+                "detection_confidence": a.detection_confidence,
+                "classification_confidence": a.classification_confidence,
+                "pole_material": a.pole_material or (mat_attr.predicted_value if mat_attr else None),
+                "material_confidence": mat_attr.confidence if mat_attr else None,
+                "latitude": a.latitude,
+                "longitude": a.longitude,
+                "coordinate_method": a.coordinate_method,
+                "coordinate_status": a.coordinate_status,
+                "coordinate_quality_score": a.coordinate_quality_score,
+                "gps_dispersion_meters": a.gps_dispersion_meters,
+                "additional_attributes": attrs or None,
+                "pole_image": a.classification_image_path,
+                "top_view_image": a.top_view_image_path if valid_top else None,
+                "is_valid_top_view": valid_top,
+                "classification_image": a.classification_image_path,
+                "source_video": Path(a.source_video).name if a.source_video else None,
+                "source_srt": Path(a.source_srt).name if a.source_srt else None,
+                "source_frame_index": a.source_frame_index,
+                "global_frame_index": a.global_frame_index,
+                "recording_timestamp": a.recording_timestamp,
+                "review_required": a.review_required,
+                "review_reason": a.review_reason,
+                "detection_model_version": a.detection_model_version,
+                "classification_model_version": a.classification_model_version,
+            }
+        )
+    return rows
+
+
+def recover_interrupted_jobs(
+    db: Session,
+    active_job_ids: set[str] | None = None,
+) -> int:
+    """Mark stale queued/running jobs left behind by an unclean restart as failed/interrupted."""
+    active = active_job_ids or set()
+    stale_jobs = db.scalars(
+        select(ProcessingJob).where(ProcessingJob.status.in_(["pending", "queued", "running"]))
+    ).all()
+    recovered = 0
+    now = utc_now()
+    reason = "Job interrupted by server restart or unexpected shutdown. Re-run or resume from Processing Center."
+    for job in stale_jobs:
+        if job.id in active:
+            continue
+        job.status = "failed"
+        job.error_message = job.error_message or reason
+        job.completed_at = now
+        run = db.get(SurveyRun, job.survey_run_id)
+        if run is not None and run.status in ("pending", "queued", "running"):
+            run.status = "failed"
+        stages = db.scalars(
+            select(ProcessingStageResult).where(ProcessingStageResult.job_id == job.id)
+        ).all()
+        for st in stages:
+            if st.status in ("pending", "running", "queued"):
+                st.status = "failed"
+                st.error_details = st.error_details or reason
+                st.completed_at = st.completed_at or now
+        recovered += 1
+    if recovered:
+        db.commit()
+    return recovered
+
+
+def regenerate_exports_from_db(
+    db: Session,
+    survey_run_id: str,
+    outputs_root: Path | None = None,
+    processed_root: Path | None = None,
+) -> dict[str, str]:
+    """Regenerate Excel, CSV, KML, GeoJSON, and JSON exports from current DB asset records."""
+    from backend.app.core.config import settings
+    from backend.app.engines.export.excel_exporter import (
+        export_excel_workbook,
+        export_technical_excel_workbook,
+    )
+    from backend.app.engines.export.gis_exporter import (
+        export_csv,
+        export_geojson,
+        export_json,
+        export_kml,
+    )
+
+    ctx = get_survey_context(db, survey_run_id)
+    if ctx is None:
+        raise ValueError(f"SurveyRun not found: {survey_run_id}")
+
+    run: SurveyRun = ctx["survey_run"]
+    sub = ctx["substation"]
+    feeder = ctx["feeder"]
+    ws = ctx["workspace"]
+
+    out_dir = (outputs_root or settings.output_dir) / survey_run_id
+    out_dir.mkdir(parents=True, exist_ok=True)
+    proc_dir = (processed_root or settings.processed_data_dir) / survey_run_id
+
+    asset_rows = build_asset_export_rows(db, survey_run_id)
+
+    # Hydrate source rows and prior report info if available
+    source_rows: list[dict[str, Any]] = []
+    sm_path = proc_dir / "manifests" / "session_manifest.json"
+    if sm_path.is_file():
+        sm = json.loads(sm_path.read_text(encoding="utf-8"))
+        for sess in sm.get("sessions") or []:
+            for clip in sess.get("clips") or []:
+                source_rows.append(
+                    {
+                        "session_id": sess["session_id"],
+                        "pair_id": clip.get("pair_id"),
+                        "filename": clip.get("filename"),
+                        "video_path": clip.get("video_path"),
+                        "srt_path": clip.get("srt_path"),
+                        "recording_timestamp": clip.get("start_timestamp"),
+                        "duration_seconds": clip.get("duration_seconds"),
+                        "frame_count": clip.get("frame_count"),
+                        "r_frame_rate": clip.get("r_frame_rate"),
+                        "resolution": clip.get("resolution"),
+                        "status": "processed",
+                    }
+                )
+
+    quality_issues: list[dict[str, Any]] = []
+    stages_summary: list[dict[str, Any]] = []
+    rep_path = out_dir / "processing_report.json"
+    if rep_path.is_file():
+        rep = json.loads(rep_path.read_text(encoding="utf-8"))
+        quality_issues = rep.get("quality_issues") or []
+        stages_summary = rep.get("stages") or []
+
+    processing_summary = {
+        "survey_run_id": run.id,
+        "survey_name": run.name,
+        "substation": sub.name,
+        "feeder": feeder.name,
+        "network_type": ws.network_type,
+        "total_assets": len(asset_rows),
+        "review_required_assets": sum(1 for r in asset_rows if r["review_required"]),
+        "stages": stages_summary,
+    }
+
+    xlsx_path = export_excel_workbook(
+        out_dir / "asset_inventory.xlsx",
+        asset_rows=asset_rows,
+        processing_summary=processing_summary,
+        source_files_rows=source_rows,
+        quality_issues=quality_issues,
+    )
+    tech_xlsx_path = export_technical_excel_workbook(
+        out_dir / "technical_report.xlsx",
+        asset_rows=asset_rows,
+        processing_summary=processing_summary,
+        source_files_rows=source_rows,
+        quality_issues=quality_issues,
+    )
+    csv_path = export_csv(asset_rows, out_dir / "asset_inventory.csv")
+    kml_path = export_kml(asset_rows, out_dir / "assets.kml")
+    geojson_path = export_geojson(asset_rows, out_dir / "assets.geojson")
+    json_path = export_json(asset_rows, out_dir / "assets.json")
+
+    exports = {
+        "xlsx": xlsx_path,
+        "technical_xlsx": tech_xlsx_path,
+        "csv": csv_path,
+        "kml": kml_path,
+        "geojson": geojson_path,
+        "json": json_path,
+    }
+    for fmt, p in exports.items():
+        save_export_artifact(db, survey_run_id, fmt, p, len(asset_rows))
+    return {k: str(v) for k, v in exports.items()}

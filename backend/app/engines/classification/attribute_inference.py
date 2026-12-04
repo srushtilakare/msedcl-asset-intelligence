@@ -1,0 +1,82 @@
+"""Extensible optional asset attribute inference stage."""
+
+from __future__ import annotations
+
+import logging
+from pathlib import Path
+
+import cv2
+
+from backend.app.engines.models.base import AttributePredictionResult, BaseAttributeAdapter
+from backend.app.engines.models.config_loader import ModelSpec
+from backend.app.engines.tracking.view_selector import SelectedView
+
+logger = logging.getLogger(__name__)
+
+
+def infer_optional_attributes(
+    classification_view: SelectedView,
+    available_adapters: list[BaseAttributeAdapter],
+    configured_attribute_specs: list[ModelSpec] | None = None,
+) -> list[AttributePredictionResult]:
+    """
+    Run any available optional attribute models and explicitly record unavailable ones.
+
+    Never fails or blocks core pipeline execution when optional attribute models are absent.
+    """
+    results: list[AttributePredictionResult] = []
+    handled_names: set[str] = set()
+
+    crop_bgr = None
+    if classification_view.image_path and Path(classification_view.image_path).exists():
+        crop_bgr = cv2.imread(classification_view.image_path)
+
+    for adapter in available_adapters:
+        handled_names.add(adapter.spec.name)
+        attr_name = adapter.spec.attribute_name or adapter.spec.name
+        if crop_bgr is None or crop_bgr.size == 0:
+            results.append(
+                AttributePredictionResult(
+                    attribute_name=attr_name,
+                    predicted_value=None,
+                    confidence=None,
+                    model_name=adapter.spec.name,
+                    model_version=adapter.spec.model_version,
+                    availability_status="unavailable",
+                    details="Classification view image crop unavailable.",
+                )
+            )
+            continue
+
+        try:
+            results.append(adapter.predict_attribute(crop_bgr))
+        except Exception as exc:
+            logger.warning("Optional attribute inference '%s' failed: %s", adapter.spec.name, exc)
+            results.append(
+                AttributePredictionResult(
+                    attribute_name=attr_name,
+                    predicted_value=None,
+                    confidence=None,
+                    model_name=adapter.spec.name,
+                    model_version=adapter.spec.model_version,
+                    availability_status="failed",
+                    details=str(exc),
+                )
+            )
+
+    for spec in configured_attribute_specs or []:
+        if spec.name in handled_names:
+            continue
+        results.append(
+            AttributePredictionResult(
+                attribute_name=spec.attribute_name or spec.name,
+                predicted_value=None,
+                confidence=None,
+                model_name=spec.name,
+                model_version=spec.model_version,
+                availability_status="unavailable",
+                details=f"Optional model weights not available at {spec.weights_path}.",
+            )
+        )
+
+    return results

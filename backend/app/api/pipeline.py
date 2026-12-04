@@ -1,0 +1,2205 @@
+"""FastAPI endpoints for survey processing, streaming video/telemetry, assets, review, exports, and diagnostics."""
+
+from __future__ import annotations
+
+import importlib.util
+import json
+import os
+import shutil
+import subprocess
+from pathlib import Path
+from typing import Annotated, Any, Literal
+
+import cv2
+from fastapi import APIRouter, Depends, HTTPException, Query, Request, Response
+from fastapi.responses import FileResponse, StreamingResponse
+from pydantic import BaseModel
+from sqlalchemy import func, select, text
+from sqlalchemy.orm import Session, selectinload
+
+from backend.app.core.config import settings
+from backend.app.database.models import (
+    ExportArtifact,
+    Feeder,
+    PhysicalAsset,
+    ProcessingJob,
+    RecordingSessionRecord,
+    Substation,
+    SurveyRun,
+    SurveyWorkspace,
+)
+from backend.app.database.session import get_db
+from backend.app.engines.export.excel_exporter import load_excel_column_mapping
+from backend.app.engines.geolocation.geo_utils import haversine_meters, is_valid_coordinate
+from backend.app.engines.input.folder_scanner import (
+    SRT_EXTENSIONS,
+    VIDEO_EXTENSIONS,
+    save_input_manifest,
+    scan_input_folder,
+)
+from backend.app.engines.models.config_loader import ModelConfigError, load_models_config
+from backend.app.engines.models.registry import ModelRegistry, resolve_inference_device
+from backend.app.engines.models.runtime_utils import detect_cpu_topology, get_runtime_capabilities
+from backend.app.engines.video.annotated_video import (
+    _concat_mp4_segments_lossless,
+    inspect_survey_reconstruction_readiness,
+    reconstruct_annotated_video_from_artifacts,
+)
+from backend.app.engines.video.frame_processor import estimate_sampled_frames
+from backend.app.engines.video.metadata import extract_video_metadata
+from backend.app.repositories import pipeline_repository as repo
+from backend.app.workers.live_preview import live_inference_store
+from backend.app.schemas.pipeline import (
+    ExportArtifactResponse,
+    InputFolderRequest,
+    ManualReviewRequest,
+    PhysicalAssetSummaryResponse,
+    ProcessingJobResponse,
+    ProcessSurveyRequest,
+    RuntimeSettingsUpdate,
+)
+from backend.app.schemas.survey import SurveyRunResponse
+from backend.app.workers.pipeline_worker import DuplicateJobError, pipeline_worker
+
+router = APIRouter(tags=["Pipeline & Assets"])
+
+DBSession = Annotated[Session, Depends(get_db)]
+
+_BLOCKED_SYSTEM_PREFIXES = (
+    "c:\\windows",
+    "c:\\program files",
+    "c:\\program files (x86)",
+    "c:\\programdata",
+    "/etc",
+    "/proc",
+    "/sys",
+    "/dev",
+    "/boot",
+    "/usr",
+    "/bin",
+    "/sbin",
+)
+
+
+def _get_survey_or_404(db: Session, survey_id: str) -> SurveyRun:
+    run = db.get(SurveyRun, survey_id)
+    if run is None:
+        raise HTTPException(status_code=404, detail="Survey run not found.")
+    return run
+
+
+def _is_path_permitted(resolved: Path) -> bool:
+    norm = str(resolved).lower()
+    if any(norm == p or norm.startswith(p + os.sep) for p in _BLOCKED_SYSTEM_PREFIXES):
+        return False
+    roots = settings.allowed_input_roots
+    if roots:
+        for root_str in roots:
+            root = Path(root_str).expanduser().resolve()
+            try:
+                resolved.relative_to(root)
+                return True
+            except ValueError:
+                continue
+        return False
+    return True
+
+
+def _resolve_safe_directory(folder_path: str) -> Path:
+    try:
+        resolved = Path(folder_path).expanduser().resolve()
+    except OSError as exc:
+        raise HTTPException(status_code=400, detail=f"Invalid folder path: {exc}") from exc
+    if not _is_path_permitted(resolved):
+        raise HTTPException(
+            status_code=403,
+            detail="Access denied: folder lies in a restricted system path or outside allowed_input_roots.",
+        )
+    if not resolved.exists():
+        raise HTTPException(status_code=400, detail=f"Folder does not exist: {resolved}")
+    if not resolved.is_dir():
+        raise HTTPException(status_code=400, detail=f"Path is not a directory: {resolved}")
+    return resolved
+
+
+def _ensure_within_base(target: Path, base: Path) -> Path:
+    resolved_target = target.resolve()
+    resolved_base = base.resolve()
+    try:
+        resolved_target.relative_to(resolved_base)
+    except ValueError as exc:
+        raise HTTPException(
+            status_code=403,
+            detail="Access denied: requested file lies outside authorized directory.",
+        ) from exc
+    if not resolved_target.is_file():
+        raise HTTPException(status_code=404, detail="Requested artifact file not found.")
+    return resolved_target
+
+
+def _get_session_factory_from_db(db: Session):
+    from sqlalchemy.orm import sessionmaker
+
+    return sessionmaker(bind=db.get_bind(), autoflush=False, expire_on_commit=False)
+
+
+def _extract_job_config(payload: ProcessSurveyRequest) -> dict[str, Any]:
+    return {
+        "mode": payload.mode,
+        "sample_interval": payload.sample_interval,
+        "target_sampling_fps": payload.target_sampling_fps,
+        "sampling_mode": payload.sampling_mode,
+        "adaptive_boost_fps": payload.adaptive_boost_fps,
+        "detection_runtime": payload.detection_runtime,
+        "annotated_video_resolution": payload.annotated_video_resolution,
+        "annotated_video_mode": payload.annotated_video_mode,
+        "annotated_video_timing_mode": payload.annotated_video_timing_mode,
+        "annotated_video_segment_frames": payload.annotated_video_segment_frames,
+        "detection_confidence_threshold": payload.detection_confidence_threshold,
+        "classification_confidence_threshold": payload.classification_confidence_threshold,
+        "detection_image_size": payload.detection_image_size,
+        "crop_padding": payload.crop_padding,
+        "max_duration_seconds": payload.max_duration_seconds,
+        "max_frames": payload.max_frames,
+        "live_preview_interval_ms": payload.live_preview_interval_ms,
+        "session_max_temporal_gap_seconds": payload.session_max_temporal_gap_seconds,
+        "session_max_spatial_gap_meters": payload.session_max_spatial_gap_meters,
+        "video_merge_fallback_strategy": payload.video_merge_fallback_strategy,
+        "sync_tolerance_ms": payload.sync_tolerance_ms,
+        "gps_neighbourhood_frames": payload.gps_neighbourhood_frames,
+        "gps_cluster_radius_meters": payload.gps_cluster_radius_meters,
+        "top_view_min_suitability_score": payload.top_view_min_suitability_score,
+        "tracker_max_age_frames": payload.tracker_max_age_frames,
+        "tracker_iou_threshold": payload.tracker_iou_threshold,
+        "enable_optional_attributes": payload.enable_optional_attributes,
+    }
+
+
+def _stream_file_with_range(file_path: Path, request: Request, media_type: str = "video/mp4"):
+    file_size = file_path.stat().st_size
+    range_header = request.headers.get("range")
+    chunk_size = 1024 * 1024  # 1 MB chunks for low RAM usage
+
+    def iter_bytes(start: int, end: int):
+        with file_path.open("rb") as fh:
+            fh.seek(start)
+            remaining = end - start + 1
+            while remaining > 0:
+                chunk = fh.read(min(chunk_size, remaining))
+                if not chunk:
+                    break
+                remaining -= len(chunk)
+                yield chunk
+
+    if range_header and range_header.startswith("bytes="):
+        spec = range_header.replace("bytes=", "").strip()
+        parts = spec.split("-", 1)
+        try:
+            start = int(parts[0]) if parts[0] else 0
+            end = int(parts[1]) if parts[1] else file_size - 1
+        except ValueError as exc:
+            raise HTTPException(status_code=416, detail="Invalid Range header.") from exc
+        if start >= file_size or end < start:
+            raise HTTPException(status_code=416, detail="Requested range not satisfiable.")
+        end = min(end, file_size - 1)
+        headers = {
+            "Content-Range": f"bytes {start}-{end}/{file_size}",
+            "Accept-Ranges": "bytes",
+            "Content-Length": str(end - start + 1),
+        }
+        return StreamingResponse(
+            iter_bytes(start, end),
+            status_code=206,
+            media_type=media_type,
+            headers=headers,
+        )
+
+    headers = {
+        "Accept-Ranges": "bytes",
+        "Content-Length": str(file_size),
+    }
+    return StreamingResponse(
+        iter_bytes(0, max(0, file_size - 1)),
+        status_code=200,
+        media_type=media_type,
+        headers=headers,
+    )
+
+
+# ==========================================
+# DASHBOARD & SURVEY DIRECTORY ENDPOINTS
+# ==========================================
+
+@router.get("/dashboard")
+def get_dashboard_summary(db: DBSession):
+    substations_count = db.scalar(select(func.count(Substation.id))) or 0
+    feeders_count = db.scalar(select(func.count(Feeder.id))) or 0
+    workspaces_count = db.scalar(select(func.count(SurveyWorkspace.id))) or 0
+    ht_workspaces = (
+        db.scalar(select(func.count(SurveyWorkspace.id)).where(SurveyWorkspace.network_type == "HT"))
+        or 0
+    )
+    lt_workspaces = (
+        db.scalar(select(func.count(SurveyWorkspace.id)).where(SurveyWorkspace.network_type == "LT"))
+        or 0
+    )
+    surveys_count = db.scalar(select(func.count(SurveyRun.id))) or 0
+    active_jobs = (
+        db.scalar(
+            select(func.count(ProcessingJob.id)).where(
+                ProcessingJob.status.in_(["pending", "running"])
+            )
+        )
+        or 0
+    )
+    completed_jobs = (
+        db.scalar(select(func.count(ProcessingJob.id)).where(ProcessingJob.status == "completed"))
+        or 0
+    )
+    failed_or_blocked_jobs = (
+        db.scalar(
+            select(func.count(ProcessingJob.id)).where(
+                ProcessingJob.status.in_(["failed", "blocked"])
+            )
+        )
+        or 0
+    )
+    total_assets = db.scalar(select(func.count(PhysicalAsset.id))) or 0
+    review_assets = (
+        db.scalar(
+            select(func.count(PhysicalAsset.id)).where(PhysicalAsset.review_required.is_(True))
+        )
+        or 0
+    )
+
+    recent_runs = db.scalars(
+        select(SurveyRun)
+        .options(
+            selectinload(SurveyRun.workspace)
+            .selectinload(SurveyWorkspace.feeder)
+            .selectinload(Feeder.substation),
+            selectinload(SurveyRun.processing_jobs),
+        )
+        .order_by(SurveyRun.created_at.desc())
+        .limit(8)
+    ).all()
+
+    recent_activity = []
+    for run in recent_runs:
+        ws = run.workspace
+        fdr = ws.feeder
+        sub = fdr.substation
+        latest_job = sorted(run.processing_jobs, key=lambda j: j.created_at, reverse=True)
+        lj = latest_job[0] if latest_job else None
+        recent_activity.append(
+            {
+                "survey_id": run.id,
+                "survey_name": run.name,
+                "status": run.status,
+                "source_folder": run.source_folder,
+                "created_at": run.created_at.isoformat(),
+                "substation_id": sub.id,
+                "substation_name": sub.name,
+                "feeder_id": fdr.id,
+                "feeder_name": fdr.name,
+                "workspace_id": ws.id,
+                "network_type": ws.network_type,
+                "latest_job_id": lj.id if lj else None,
+                "latest_job_status": lj.status if lj else None,
+                "latest_job_mode": lj.mode if lj else None,
+                "latest_job_progress": lj.progress_percent if lj else None,
+            }
+        )
+
+    ffmpeg_ok = shutil.which(settings.ffmpeg_path) is not None
+    ffprobe_ok = shutil.which(settings.ffprobe_path) is not None
+    model_avail = ModelRegistry(device=settings.inference_device).check_availability()
+
+    return {
+        "counts": {
+            "substations": substations_count,
+            "feeders": feeders_count,
+            "workspaces": workspaces_count,
+            "ht_workspaces": ht_workspaces,
+            "lt_workspaces": lt_workspaces,
+            "survey_runs": surveys_count,
+            "active_jobs": active_jobs,
+            "completed_jobs": completed_jobs,
+            "failed_or_blocked_jobs": failed_or_blocked_jobs,
+            "identified_assets": total_assets,
+            "review_required_assets": review_assets,
+        },
+        "system": {
+            "backend_status": "healthy" if (ffmpeg_ok and ffprobe_ok) else "degraded",
+            "ffmpeg_available": ffmpeg_ok,
+            "ffprobe_available": ffprobe_ok,
+            "inference_device": settings.inference_device,
+            "resolved_device": resolve_inference_device(settings.inference_device),
+            "model_inference_ready": model_avail["inference_ready"],
+            "required_models_missing": model_avail["required_missing"],
+        },
+        "recent_surveys": recent_activity,
+    }
+
+
+@router.get("/surveys")
+def list_all_surveys(db: DBSession):
+    runs = db.scalars(
+        select(SurveyRun)
+        .options(
+            selectinload(SurveyRun.workspace)
+            .selectinload(SurveyWorkspace.feeder)
+            .selectinload(Feeder.substation),
+            selectinload(SurveyRun.processing_jobs),
+            selectinload(SurveyRun.physical_assets),
+            selectinload(SurveyRun.export_artifacts),
+        )
+        .order_by(SurveyRun.created_at.desc())
+    ).all()
+
+    items = []
+    for run in runs:
+        ws = run.workspace
+        fdr = ws.feeder
+        sub = fdr.substation
+        jobs = sorted(run.processing_jobs, key=lambda j: j.created_at, reverse=True)
+        lj = jobs[0] if jobs else None
+        items.append(
+            {
+                "id": run.id,
+                "name": run.name,
+                "status": run.status,
+                "source_folder": run.source_folder,
+                "created_at": run.created_at.isoformat(),
+                "workspace_id": ws.id,
+                "network_type": ws.network_type,
+                "feeder_id": fdr.id,
+                "feeder_name": fdr.name,
+                "feeder_code": fdr.code,
+                "substation_id": sub.id,
+                "substation_name": sub.name,
+                "substation_code": sub.code,
+                "asset_count": len(run.physical_assets),
+                "export_count": len(run.export_artifacts),
+                "latest_job": (
+                    {
+                        "id": lj.id,
+                        "mode": lj.mode,
+                        "status": lj.status,
+                        "progress_percent": lj.progress_percent,
+                        "current_stage": lj.current_stage,
+                        "error_message": lj.error_message,
+                        "created_at": lj.created_at.isoformat(),
+                    }
+                    if lj
+                    else None
+                ),
+            }
+        )
+    return items
+
+
+@router.get("/surveys/{survey_id}")
+def get_survey_details(survey_id: str, db: DBSession):
+    ctx = repo.get_survey_context(db, survey_id)
+    if ctx is None:
+        raise HTTPException(status_code=404, detail="Survey run not found.")
+    run: SurveyRun = ctx["survey_run"]
+    ws: SurveyWorkspace = ctx["workspace"]
+    fdr: Feeder = ctx["feeder"]
+    sub: Substation = ctx["substation"]
+
+    jobs = db.scalars(
+        select(ProcessingJob)
+        .where(ProcessingJob.survey_run_id == survey_id)
+        .options(selectinload(ProcessingJob.stages))
+        .order_by(ProcessingJob.created_at.desc())
+    ).all()
+    sessions_count = (
+        db.scalar(
+            select(func.count(RecordingSessionRecord.id)).where(
+                RecordingSessionRecord.survey_run_id == survey_id
+            )
+        )
+        or 0
+    )
+    asset_count = (
+        db.scalar(
+            select(func.count(PhysicalAsset.id)).where(PhysicalAsset.survey_run_id == survey_id)
+        )
+        or 0
+    )
+    review_count = (
+        db.scalar(
+            select(func.count(PhysicalAsset.id)).where(
+                PhysicalAsset.survey_run_id == survey_id,
+                PhysicalAsset.review_required.is_(True),
+            )
+        )
+        or 0
+    )
+    exports = db.scalars(
+        select(ExportArtifact).where(ExportArtifact.survey_run_id == survey_id)
+    ).all()
+
+    return {
+        "id": run.id,
+        "name": run.name,
+        "status": run.status,
+        "source_folder": run.source_folder,
+        "created_at": run.created_at.isoformat(),
+        "workspace": {
+            "id": ws.id,
+            "network_type": ws.network_type,
+        },
+        "feeder": {
+            "id": fdr.id,
+            "name": fdr.name,
+            "code": fdr.code,
+        },
+        "substation": {
+            "id": sub.id,
+            "name": sub.name,
+            "code": sub.code,
+        },
+        "sessions_count": sessions_count,
+        "asset_count": asset_count,
+        "review_required_count": review_count,
+        "exports": [
+            {
+                "id": e.id,
+                "format": e.format,
+                "file_path": e.file_path,
+                "file_size_bytes": e.file_size_bytes,
+                "record_count": e.record_count,
+                "created_at": e.created_at.isoformat(),
+            }
+            for e in exports
+        ],
+        "latest_job": (
+            ProcessingJobResponse.model_validate(jobs[0]).model_dump()
+            if jobs
+            else None
+        ),
+    }
+
+
+@router.get("/filesystem/browse")
+def browse_local_directories(path: str | None = None):
+    """Secure backend directory browser for selecting local drone survey folders."""
+    default_root = settings.raw_data_dir.resolve()
+    if not path:
+        target = default_root if default_root.exists() else settings.project_root.resolve()
+    else:
+        target = _resolve_safe_directory(path)
+
+    subdirs = []
+    video_count = 0
+    srt_count = 0
+    try:
+        for entry in sorted(target.iterdir(), key=lambda p: p.name.casefold()):
+            if entry.is_dir():
+                if not _is_path_permitted(entry.resolve()):
+                    continue
+                subdirs.append({"name": entry.name, "path": str(entry.resolve())})
+            elif entry.is_file():
+                ext = entry.suffix.lower()
+                if ext in VIDEO_EXTENSIONS:
+                    video_count += 1
+                elif ext in SRT_EXTENSIONS:
+                    srt_count += 1
+    except PermissionError as exc:
+        raise HTTPException(status_code=403, detail=f"Permission denied reading {target}: {exc}") from exc
+
+    parent = target.parent.resolve()
+    parent_path = str(parent) if parent != target and _is_path_permitted(parent) else None
+
+    quick_roots: list[dict[str, str]] = []
+    if settings.raw_data_dir.exists():
+        quick_roots.append({"label": "Project Raw Data", "path": str(settings.raw_data_dir.resolve())})
+    for r in settings.allowed_input_roots:
+        rp = Path(r).expanduser().resolve()
+        if rp.exists():
+            quick_roots.append({"label": rp.name or str(rp), "path": str(rp)})
+    if not settings.allowed_input_roots and os.name == "nt":
+        for drive_letter in "CDEFGH":
+            dp = Path(f"{drive_letter}:\\")
+            if dp.exists():
+                quick_roots.append({"label": f"{drive_letter}:\\", "path": str(dp)})
+
+    return {
+        "current_path": str(target),
+        "parent_path": parent_path,
+        "video_files_in_dir": video_count,
+        "srt_files_in_dir": srt_count,
+        "directories": subdirs,
+        "quick_roots": quick_roots,
+        "restricted_roots": settings.allowed_input_roots,
+    }
+
+
+# ==========================================
+# INPUT REGISTRATION & VALIDATION
+# ==========================================
+
+@router.post("/surveys/{survey_id}/input-folder", response_model=SurveyRunResponse)
+def register_survey_input_folder(
+    survey_id: str,
+    payload: InputFolderRequest,
+    db: DBSession,
+):
+    _get_survey_or_404(db, survey_id)
+    resolved = _resolve_safe_directory(payload.folder_path)
+    return repo.register_source_folder(db, survey_id, str(resolved))
+
+
+@router.post("/surveys/{survey_id}/scan")
+def scan_survey_input(survey_id: str, db: DBSession):
+    run = _get_survey_or_404(db, survey_id)
+    if not run.source_folder:
+        raise HTTPException(status_code=400, detail="Survey run has no registered input folder.")
+    _resolve_safe_directory(run.source_folder)
+    report = scan_input_folder(run.source_folder)
+    manifest_path = settings.processed_data_dir / survey_id / "manifests" / "input_manifest.json"
+    save_input_manifest(report, manifest_path)
+    repo.save_source_files_and_pairs(db, survey_id, report)
+    return _enrich_input_report_with_metadata(survey_id, report)
+
+
+@router.get("/surveys/{survey_id}/input-validation")
+def get_survey_input_validation(survey_id: str, db: DBSession):
+    _get_survey_or_404(db, survey_id)
+    manifest_path = settings.processed_data_dir / survey_id / "manifests" / "input_manifest.json"
+    if not manifest_path.is_file():
+        raise HTTPException(status_code=404, detail="Input validation manifest not found. Run scan first.")
+    report = json.loads(manifest_path.read_text(encoding="utf-8"))
+    return _enrich_input_report_with_metadata(survey_id, report)
+
+
+def _enrich_input_report_with_metadata(survey_id: str, report: dict[str, Any]) -> dict[str, Any]:
+    meta_path = settings.processed_data_dir / survey_id / "manifests" / "metadata_summary.json"
+    if not meta_path.is_file():
+        return report
+    meta_raw = json.loads(meta_path.read_text(encoding="utf-8"))
+    videos_meta = meta_raw.get("videos") or {}
+    srt_reps = meta_raw.get("srt_reports") or {}
+    for pair in report.get("pairs") or []:
+        vp = str(Path(pair["video_path"]).resolve())
+        sp = str(Path(pair["srt_path"]).resolve())
+        vm = videos_meta.get(vp)
+        sr = srt_reps.get(sp)
+        if vm:
+            pair["duration_seconds"] = vm.get("duration_seconds")
+            pair["resolution"] = vm.get("resolution")
+            pair["fps"] = vm.get("r_frame_rate")
+            pair["frame_count"] = vm.get("frame_count")
+            pair["codec_name"] = vm.get("codec_name")
+        if sr:
+            pair["srt_entry_count"] = sr.get("valid_entries")
+            pair["srt_status"] = sr.get("status")
+    return report
+
+
+# ==========================================
+# MODEL AVAILABILITY & VALIDATION
+# ==========================================
+
+@router.get("/models/availability")
+def check_model_availability(device: str = "cpu"):
+    registry = ModelRegistry(device=device)
+    avail = registry.check_availability()
+    if registry.config is not None:
+        for name, spec in registry.config.models.items():
+            if name in avail.get("models", {}):
+                avail["models"][name]["input_width"] = spec.input_width
+                avail["models"][name]["input_height"] = spec.input_height
+                avail["models"][name]["class_mapping"] = spec.class_mapping
+                avail["models"][name]["confidence_threshold"] = spec.confidence_threshold
+                avail["models"][name]["iou_threshold"] = spec.iou_threshold
+                avail["models"][name]["architecture_module"] = spec.architecture_module
+                avail["models"][name]["supports_top_region"] = spec.supports_top_region
+                avail["models"][name]["requires_top_region"] = spec.requires_top_region
+                avail["models"][name]["preprocessing"] = spec.preprocessing.model_dump()
+    return avail
+
+
+@router.post("/models/validate-config")
+def validate_models_yaml():
+    try:
+        cfg = load_models_config()
+        return {
+            "valid": True,
+            "version": cfg.version,
+            "model_count": len(cfg.models),
+            "models": list(cfg.models.keys()),
+        }
+    except ModelConfigError as exc:
+        return {"valid": False, "error": str(exc)}
+
+
+class SingleImageInferRequest(BaseModel):
+    image_path: str
+    device: str = "cpu"
+    confidence_threshold: float | None = None
+
+
+@router.post("/models/{model_name}/test-load")
+def test_load_model(model_name: str, device: str = "cpu"):
+    registry = ModelRegistry(device=device)
+    try:
+        adapter = registry.get_model(model_name, auto_load=True)
+        return {
+            "model_name": model_name,
+            "loaded": adapter.is_loaded,
+            "device": adapter.resolved_device,
+            "model_version": adapter.spec.model_version,
+            "architecture": adapter.spec.architecture,
+            "input_size": f"{adapter.spec.input_width}x{adapter.spec.input_height}",
+            "classes": adapter.spec.class_mapping,
+        }
+    except Exception as exc:
+        return {
+            "model_name": model_name,
+            "loaded": False,
+            "error": str(exc),
+        }
+
+
+@router.post("/models/{model_name}/test-infer")
+def test_infer_single_image(model_name: str, payload: SingleImageInferRequest):
+    """Run real single-image inference using an authorized local image file."""
+    img_path = Path(payload.image_path).expanduser().resolve()
+    if not _is_path_permitted(img_path):
+        raise HTTPException(
+            status_code=403,
+            detail="Access denied: image path lies in a restricted directory.",
+        )
+    if not img_path.is_file():
+        raise HTTPException(status_code=404, detail=f"Image file not found: {img_path}")
+
+    img_bgr = cv2.imread(str(img_path))
+    if img_bgr is None or img_bgr.size == 0:
+        raise HTTPException(status_code=400, detail="Failed to decode input image file.")
+
+    registry = ModelRegistry(device=payload.device)
+    try:
+        adapter = registry.get_model(model_name, auto_load=True)
+    except Exception as exc:
+        return {"model_name": model_name, "success": False, "error": str(exc)}
+
+    h, w = img_bgr.shape[:2]
+    try:
+        if adapter.spec.task == "detection":
+            dets = adapter.detect(img_bgr, conf_threshold=payload.confidence_threshold)  # type: ignore[attr-defined]
+            return {
+                "model_name": model_name,
+                "task": "detection",
+                "success": True,
+                "device": adapter.resolved_device,
+                "image_size": f"{w}x{h}",
+                "detections_count": len(dets),
+                "detections": [
+                    {
+                        "bounding_box": d.bounding_box,
+                        "confidence": round(d.confidence, 4),
+                        "class_id": d.class_id,
+                        "class_name": d.class_name,
+                    }
+                    for d in dets
+                ],
+            }
+        if adapter.spec.task == "classification":
+            pred = adapter.classify(img_bgr)  # type: ignore[attr-defined]
+            return {
+                "model_name": model_name,
+                "task": "classification",
+                "success": True,
+                "device": adapter.resolved_device,
+                "image_size": f"{w}x{h}",
+                "predicted_class": pred.predicted_class,
+                "confidence": round(pred.confidence, 5),
+                "probabilities": {k: round(v, 5) for k, v in pred.probabilities.items()},
+                "raw_head_outputs": pred.raw_head_outputs,
+            }
+        attr = adapter.predict_attribute(img_bgr)  # type: ignore[attr-defined]
+        return {
+            "model_name": model_name,
+            "task": "attribute",
+            "success": True,
+            "device": adapter.resolved_device,
+            "image_size": f"{w}x{h}",
+            "attribute_name": attr.attribute_name,
+            "predicted_value": attr.predicted_value,
+            "confidence": attr.confidence,
+            "availability_status": attr.availability_status,
+        }
+    except Exception as exc:
+        return {"model_name": model_name, "success": False, "error": str(exc)}
+
+
+# ==========================================
+# PROCESSING JOBS & STAGE CONTROLS
+# ==========================================
+
+@router.post("/surveys/{survey_id}/process", response_model=ProcessingJobResponse, status_code=202)
+def start_survey_processing(
+    survey_id: str,
+    payload: ProcessSurveyRequest,
+    db: DBSession,
+):
+    run = _get_survey_or_404(db, survey_id)
+    if not run.source_folder:
+        raise HTTPException(status_code=400, detail="Register an input folder before processing.")
+    _resolve_safe_directory(run.source_folder)
+
+    try:
+        job = pipeline_worker.submit_job(
+            db=db,
+            survey_run_id=survey_id,
+            prepare_only=payload.prepare_only,
+            mode=payload.mode,
+            device=payload.device,
+            sample_interval=payload.sample_interval,
+            logical_merge_only=payload.logical_merge_only,
+            target_stage=payload.target_stage,
+            probe_packets=payload.probe_packets,
+            job_config=_extract_job_config(payload),
+            session_factory=_get_session_factory_from_db(db),
+        )
+    except DuplicateJobError as exc:
+        raise HTTPException(status_code=409, detail=str(exc)) from exc
+    return db.get(ProcessingJob, job.id)
+
+
+@router.post("/surveys/{survey_id}/resume", response_model=ProcessingJobResponse, status_code=202)
+def resume_survey_processing(
+    survey_id: str,
+    payload: ProcessSurveyRequest,
+    db: DBSession,
+):
+    run = _get_survey_or_404(db, survey_id)
+    if not run.source_folder:
+        raise HTTPException(status_code=400, detail="Survey run has no registered input folder.")
+    try:
+        job = pipeline_worker.submit_job(
+            db=db,
+            survey_run_id=survey_id,
+            prepare_only=payload.prepare_only,
+            mode=payload.mode,
+            device=payload.device,
+            sample_interval=payload.sample_interval,
+            logical_merge_only=payload.logical_merge_only,
+            resume=True,
+            probe_packets=payload.probe_packets,
+            job_config=_extract_job_config(payload),
+            session_factory=_get_session_factory_from_db(db),
+        )
+    except DuplicateJobError as exc:
+        raise HTTPException(status_code=409, detail=str(exc)) from exc
+    return db.get(ProcessingJob, job.id)
+
+
+@router.post("/surveys/{survey_id}/retry", response_model=ProcessingJobResponse, status_code=202)
+def retry_survey_processing(
+    survey_id: str,
+    payload: ProcessSurveyRequest,
+    db: DBSession,
+):
+    run = _get_survey_or_404(db, survey_id)
+    if not run.source_folder:
+        raise HTTPException(status_code=400, detail="Survey run has no registered input folder.")
+    try:
+        job = pipeline_worker.submit_job(
+            db=db,
+            survey_run_id=survey_id,
+            prepare_only=payload.prepare_only,
+            mode=payload.mode,
+            device=payload.device,
+            sample_interval=payload.sample_interval,
+            logical_merge_only=payload.logical_merge_only,
+            retry_failed=True,
+            probe_packets=payload.probe_packets,
+            job_config=_extract_job_config(payload),
+            session_factory=_get_session_factory_from_db(db),
+        )
+    except DuplicateJobError as exc:
+        raise HTTPException(status_code=409, detail=str(exc)) from exc
+    return db.get(ProcessingJob, job.id)
+
+
+@router.get("/surveys/{survey_id}/jobs", response_model=list[ProcessingJobResponse])
+def list_survey_jobs(survey_id: str, db: DBSession):
+    _get_survey_or_404(db, survey_id)
+    stmt = (
+        select(ProcessingJob)
+        .where(ProcessingJob.survey_run_id == survey_id)
+        .options(selectinload(ProcessingJob.stages))
+        .order_by(ProcessingJob.created_at.desc())
+    )
+    return db.scalars(stmt).all()
+
+
+@router.get("/jobs/{job_id}", response_model=ProcessingJobResponse)
+def get_job_status(job_id: str, db: DBSession):
+    stmt = (
+        select(ProcessingJob)
+        .where(ProcessingJob.id == job_id)
+        .options(selectinload(ProcessingJob.stages))
+    )
+    job = db.scalars(stmt).first()
+    if job is None:
+        raise HTTPException(status_code=404, detail="Processing job not found.")
+    return job
+
+
+@router.post("/jobs/{job_id}/cancel", response_model=ProcessingJobResponse)
+def cancel_job(job_id: str, db: DBSession):
+    job = db.get(ProcessingJob, job_id)
+    if job is None:
+        raise HTTPException(status_code=404, detail="Processing job not found.")
+    job.cancel_requested = True
+    if job.status == "pending":
+        job.status = "cancelled"
+    db.commit()
+    db.refresh(job)
+    return job
+
+
+@router.get("/jobs/{job_id}/logs")
+def get_job_logs(job_id: str, db: DBSession, tail: int = Query(default=200, ge=10, le=2000)):
+    job = db.get(ProcessingJob, job_id)
+    if job is None:
+        raise HTTPException(status_code=404, detail="Processing job not found.")
+    log_file = settings.logs_dir / "application.log"
+    if not log_file.is_file():
+        return {"job_id": job_id, "lines": []}
+    all_lines = log_file.read_text(encoding="utf-8", errors="replace").splitlines()
+    return {"job_id": job_id, "lines": all_lines[-tail:]}
+
+
+# ==========================================
+# RECORDING SESSIONS, VIDEO STREAMING & TELEMETRY
+# ==========================================
+
+@router.get("/surveys/{survey_id}/sessions")
+def list_survey_sessions(survey_id: str, db: DBSession):
+    _get_survey_or_404(db, survey_id)
+    proc_dir = settings.processed_data_dir / survey_id
+    sm_path = proc_dir / "manifests" / "session_manifest.json"
+    if not sm_path.is_file():
+        return {"session_count": 0, "sessions": [], "decisions": [], "warnings": []}
+
+    manifest = json.loads(sm_path.read_text(encoding="utf-8"))
+    for sess in manifest.get("sessions") or []:
+        sid = sess["session_id"]
+        s_dir = proc_dir / "sessions" / sid
+        merge_rep_path = s_dir / "video" / "video_merge_report.json"
+        srt_rep_path = s_dir / "telemetry" / "srt_merge_report.json"
+        sync_rep_path = s_dir / "synchronization" / "sync_report.json"
+        preview_path = s_dir / "video" / "preview_h264.mp4"
+
+        sess["merge_report"] = (
+            json.loads(merge_rep_path.read_text(encoding="utf-8"))
+            if merge_rep_path.is_file()
+            else None
+        )
+        sess["srt_merge_report"] = (
+            json.loads(srt_rep_path.read_text(encoding="utf-8"))
+            if srt_rep_path.is_file()
+            else None
+        )
+        sess["sync_report"] = (
+            json.loads(sync_rep_path.read_text(encoding="utf-8"))
+            if sync_rep_path.is_file()
+            else None
+        )
+        merged_file = s_dir / "video" / "merged_video.mp4"
+        sess["merged_video_available"] = merged_file.is_file()
+        sess["preview_video_available"] = preview_path.is_file()
+    return manifest
+
+
+def _resolve_session_video_file(survey_id: str, session_id: str, preview: bool) -> Path:
+    s_dir = settings.processed_data_dir / survey_id / "sessions" / session_id
+    video_dir = s_dir / "video"
+    if preview:
+        preview_file = video_dir / "preview_h264.mp4"
+        if preview_file.is_file():
+            return _ensure_within_base(preview_file, video_dir)
+        raise HTTPException(
+            status_code=404,
+            detail="Browser preview H.264 file has not been generated yet.",
+        )
+
+    merged_file = video_dir / "merged_video.mp4"
+    if merged_file.is_file():
+        return _ensure_within_base(merged_file, video_dir)
+
+    # Check if logical_merge_only was used for a single-clip session
+    merge_rep_path = video_dir / "video_merge_report.json"
+    if merge_rep_path.is_file():
+        rep = json.loads(merge_rep_path.read_text(encoding="utf-8"))
+        offsets = rep.get("clip_offsets") or []
+        if rep.get("mode") == "logical_timeline" and len(offsets) == 1:
+            src = Path(offsets[0]["video_path"]).resolve()
+            if src.is_file() and _is_path_permitted(src):
+                return src
+    raise HTTPException(
+        status_code=404,
+        detail="Merged video file unavailable for this session.",
+    )
+
+
+@router.get("/surveys/{survey_id}/sessions/{session_id}/video")
+def stream_session_video(
+    survey_id: str,
+    session_id: str,
+    request: Request,
+    db: DBSession,
+    preview: bool = False,
+):
+    _get_survey_or_404(db, survey_id)
+    target = _resolve_session_video_file(survey_id, session_id, preview=preview)
+    return _stream_file_with_range(target, request, media_type="video/mp4")
+
+
+@router.post("/surveys/{survey_id}/sessions/{session_id}/generate-preview")
+def generate_browser_preview_video(survey_id: str, session_id: str, db: DBSession):
+    """Explicitly generate an H.264 browser preview without modifying the authoritative merged video."""
+    _get_survey_or_404(db, survey_id)
+    source_video = _resolve_session_video_file(survey_id, session_id, preview=False)
+    video_dir = settings.processed_data_dir / survey_id / "sessions" / session_id / "video"
+    video_dir.mkdir(parents=True, exist_ok=True)
+    preview_file = video_dir / "preview_h264.mp4"
+
+    cmd = [
+        settings.ffmpeg_path,
+        "-y",
+        "-i",
+        str(source_video),
+        "-map",
+        "0:v:0",
+        "-c:v",
+        "libx264",
+        "-pix_fmt",
+        "yuv420p",
+        "-preset",
+        "veryfast",
+        "-crf",
+        "24",
+        "-vf",
+        "scale=w=min(1280\\,iw):h=-2",
+        "-movflags",
+        "+faststart",
+        str(preview_file),
+    ]
+    proc = subprocess.run(cmd, capture_output=True, text=True, check=False)
+    if proc.returncode != 0 or not preview_file.is_file():
+        raise HTTPException(
+            status_code=500,
+            detail=f"Preview transcode failed: {proc.stderr.strip()[:400]}",
+        )
+    return {
+        "session_id": session_id,
+        "preview_available": True,
+        "preview_size_bytes": preview_file.stat().st_size,
+        "note": "Non-authoritative H.264 browser preview; source and merged frame indices remain authoritative.",
+    }
+
+
+@router.get("/surveys/{survey_id}/sessions/{session_id}/telemetry")
+def get_session_telemetry_paginated(
+    survey_id: str,
+    session_id: str,
+    db: DBSession,
+    page: int = Query(default=1, ge=1),
+    page_size: int = Query(default=50, ge=1, le=250),
+    search: str | None = None,
+    clip: str | None = None,
+    frame: int | None = None,
+):
+    _get_survey_or_404(db, survey_id)
+    tele_dir = settings.processed_data_dir / survey_id / "sessions" / session_id / "telemetry"
+    jsonl_path = tele_dir / "master_telemetry.jsonl"
+    if not jsonl_path.is_file():
+        raise HTTPException(status_code=404, detail="Master telemetry JSONL not found for session.")
+
+    matched_rows: list[dict[str, Any]] = []
+    q = search.strip().lower() if search else None
+    clip_q = clip.strip().lower() if clip else None
+
+    with jsonl_path.open("r", encoding="utf-8") as fh:
+        for line in fh:
+            text_line = line.strip()
+            if not text_line:
+                continue
+            rec = json.loads(text_line)
+            if frame is not None and rec.get("global_frame_index") != frame:
+                continue
+            if clip_q and clip_q not in Path(rec.get("source_video", "")).name.lower():
+                continue
+            if q:
+                haystack = " ".join(
+                    [
+                        str(rec.get("global_subtitle_index", "")),
+                        str(rec.get("global_frame_index", "")),
+                        str(rec.get("global_start_timestamp", "")),
+                        str(rec.get("original_recording_timestamp", "")),
+                        Path(rec.get("source_video", "")).name,
+                        str(rec.get("latitude", "")),
+                        str(rec.get("longitude", "")),
+                    ]
+                ).lower()
+                if q not in haystack:
+                    continue
+            matched_rows.append(rec)
+
+    total = len(matched_rows)
+    start_idx = (page - 1) * page_size
+    items = matched_rows[start_idx : start_idx + page_size]
+
+    return {
+        "session_id": session_id,
+        "page": page,
+        "page_size": page_size,
+        "total": total,
+        "total_pages": max(1, (total + page_size - 1) // page_size),
+        "items": items,
+    }
+
+
+@router.get("/surveys/{survey_id}/sessions/{session_id}/frame-lookup")
+def lookup_session_frame_telemetry(
+    survey_id: str,
+    session_id: str,
+    db: DBSession,
+    timestamp_ms: float | None = None,
+    frame_index: int | None = None,
+):
+    """Authoritative frame-to-telemetry lookup using frame_mapping.jsonl (never rounded FPS)."""
+    _get_survey_or_404(db, survey_id)
+    if timestamp_ms is None and frame_index is None:
+        raise HTTPException(status_code=422, detail="Provide timestamp_ms or frame_index.")
+
+    mapping_path = (
+        settings.processed_data_dir
+        / survey_id
+        / "sessions"
+        / session_id
+        / "synchronization"
+        / "frame_mapping.jsonl"
+    )
+    if not mapping_path.is_file():
+        raise HTTPException(status_code=404, detail="Frame mapping artifact not found for session.")
+
+    best_rec = None
+    best_diff = float("inf")
+    with mapping_path.open("r", encoding="utf-8") as fh:
+        for line in fh:
+            text_line = line.strip()
+            if not text_line:
+                continue
+            rec = json.loads(text_line)
+            if frame_index is not None:
+                if rec.get("global_frame_index") == frame_index:
+                    best_rec = rec
+                    break
+            elif timestamp_ms is not None:
+                diff = abs(float(rec.get("global_pts_ms", 0.0)) - timestamp_ms)
+                if diff < best_diff:
+                    best_diff = diff
+                    best_rec = rec
+                elif diff > best_diff and best_rec is not None:
+                    break
+
+    if best_rec is None:
+        raise HTTPException(status_code=404, detail="Matching frame record not found.")
+    return best_rec
+
+
+@router.get("/surveys/{survey_id}/sessions/{session_id}/download/{artifact_kind}")
+def download_session_artifact(
+    survey_id: str,
+    session_id: str,
+    artifact_kind: Literal[
+        "merged_video",
+        "master_srt",
+        "master_telemetry",
+        "frame_mapping",
+        "video_merge_report",
+        "srt_merge_report",
+        "sync_report",
+    ],
+    db: DBSession,
+):
+    _get_survey_or_404(db, survey_id)
+    s_dir = settings.processed_data_dir / survey_id / "sessions" / session_id
+    rel_map = {
+        "merged_video": ("video/merged_video.mp4", "video/mp4"),
+        "master_srt": ("telemetry/master.srt", "application/x-subrip"),
+        "master_telemetry": ("telemetry/master_telemetry.jsonl", "application/x-ndjson"),
+        "frame_mapping": ("synchronization/frame_mapping.jsonl", "application/x-ndjson"),
+        "video_merge_report": ("video/video_merge_report.json", "application/json"),
+        "srt_merge_report": ("telemetry/srt_merge_report.json", "application/json"),
+        "sync_report": ("synchronization/sync_report.json", "application/json"),
+    }
+    rel_path, media_type = rel_map[artifact_kind]
+    safe = _ensure_within_base(s_dir / rel_path, s_dir)
+    return FileResponse(path=str(safe), media_type=media_type, filename=f"{session_id}_{safe.name}")
+
+
+# ==========================================
+# DETECTIONS & TRACKING INSPECTION
+# ==========================================
+
+@router.get("/surveys/{survey_id}/detections")
+def list_survey_detections(
+    survey_id: str,
+    db: DBSession,
+    page: int = Query(default=1, ge=1),
+    page_size: int = Query(default=50, ge=1, le=200),
+):
+    _get_survey_or_404(db, survey_id)
+    det_dir = settings.processed_data_dir / survey_id / "detections"
+    if not det_dir.is_dir():
+        return {"total": 0, "items": []}
+
+    rows: list[dict[str, Any]] = []
+    for jf in sorted(det_dir.glob("*_detections.jsonl")):
+        with jf.open("r", encoding="utf-8") as fh:
+            for line in fh:
+                if line.strip():
+                    rows.append(json.loads(line))
+    total = len(rows)
+    start = (page - 1) * page_size
+    return {
+        "total": total,
+        "page": page,
+        "page_size": page_size,
+        "items": rows[start : start + page_size],
+    }
+
+
+@router.get("/surveys/{survey_id}/tracks")
+def list_survey_tracks(survey_id: str, db: DBSession):
+    _get_survey_or_404(db, survey_id)
+    tracks_dir = settings.processed_data_dir / survey_id / "tracks"
+    if not tracks_dir.is_dir():
+        return {"total_tracks": 0, "tracks": []}
+    tracks: list[dict[str, Any]] = []
+    for tf in sorted(tracks_dir.glob("*_tracks.json")):
+        session_id = tf.stem.replace("_tracks", "")
+        raw = json.loads(tf.read_text(encoding="utf-8"))
+        for tr in raw:
+            tr["session_id"] = session_id
+            tracks.append(tr)
+    return {"total_tracks": len(tracks), "tracks": tracks}
+
+
+@router.get("/surveys/{survey_id}/evidence-frame")
+def get_detection_evidence_frame(survey_id: str, path: str, db: DBSession):
+    _get_survey_or_404(db, survey_id)
+    allowed_base = settings.processed_data_dir / survey_id / "detections"
+    safe = _ensure_within_base(Path(path), allowed_base)
+    return FileResponse(path=str(safe), media_type="image/jpeg", filename=safe.name)
+
+
+@router.get("/surveys/{survey_id}/sampling-estimate")
+def estimate_survey_sampling(
+    survey_id: str,
+    db: DBSession,
+    target_sampling_fps: float | None = None,
+    sampling_mode: Literal["fixed_fps", "all_frames", "adaptive_fps", "legacy_interval"] = "fixed_fps",
+    sample_interval: int = Query(default=1, ge=1),
+    max_duration_seconds: float | None = None,
+    max_frames: int | None = None,
+):
+    """Estimate sampled frame count and source video FPS from scanned/session metadata."""
+    _get_survey_or_404(db, survey_id)
+    proc_dir = settings.processed_data_dir / survey_id
+    sm_path = proc_dir / "manifests" / "session_manifest.json"
+    if sm_path.is_file():
+        sm = json.loads(sm_path.read_text(encoding="utf-8"))
+        sessions = sm.get("sessions") or []
+        sync_reports = {}
+        for sess in sessions:
+            sid = sess["session_id"]
+            sr_path = proc_dir / "sessions" / sid / "synchronization" / "sync_report.json"
+            if sr_path.is_file():
+                sync_reports[sid] = json.loads(sr_path.read_text(encoding="utf-8"))
+        est = estimate_sampled_frames(
+            sessions,
+            sync_reports=sync_reports,
+            target_sampling_fps=target_sampling_fps,
+            sampling_mode=sampling_mode,
+            sample_interval=sample_interval,
+            max_duration_seconds=max_duration_seconds,
+            max_frames=max_frames,
+        )
+        return {"survey_run_id": survey_id, "source": "session_manifest", **est}
+
+    # Fall back to input_manifest + metadata_summary if session_validation hasn't run yet
+    in_path = proc_dir / "manifests" / "input_manifest.json"
+    meta_path = proc_dir / "manifests" / "metadata_summary.json"
+    if in_path.is_file():
+        in_man = json.loads(in_path.read_text(encoding="utf-8"))
+        enriched = _enrich_input_report_with_metadata(survey_id, in_man)
+        pairs = enriched.get("pairs") or []
+        total_dur = sum(float(p.get("duration_seconds") or 0.0) for p in pairs)
+        total_frames = sum(int(p.get("frame_count") or 0) for p in pairs)
+        pseudo_sess = {
+            "session_id": "session_001",
+            "total_duration_seconds": total_dur,
+            "total_frames": total_frames,
+            "clips": [{"r_frame_rate": p.get("fps")} for p in pairs],
+        }
+        est = estimate_sampled_frames(
+            [pseudo_sess],
+            target_sampling_fps=target_sampling_fps,
+            sampling_mode=sampling_mode,
+            sample_interval=sample_interval,
+            max_duration_seconds=max_duration_seconds,
+            max_frames=max_frames,
+        )
+        return {"survey_run_id": survey_id, "source": "input_manifest", **est}
+
+    return {
+        "survey_run_id": survey_id,
+        "source": "unavailable",
+        "total_source_frames": 0,
+        "total_duration_seconds": 0.0,
+        "source_video_fps": 30.0,
+        "estimated_sampled_frames": 0,
+    }
+
+
+@router.get("/surveys/{survey_id}/live-inference")
+def get_survey_live_inference(survey_id: str, db: DBSession):
+    _get_survey_or_404(db, survey_id)
+    reports_dir = settings.processed_data_dir / survey_id / "reports"
+    status_dict = live_inference_store.get_status(survey_id, reports_dir=reports_dir)
+
+    seg_manifest_path = settings.processed_data_dir / survey_id / "annotated_segments" / "segments_manifest.json"
+    if seg_manifest_path.is_file():
+        try:
+            sm = json.loads(seg_manifest_path.read_text(encoding="utf-8"))
+            status_dict["annotated_segments_count"] = int(sm.get("finalized_segments_count") or 0)
+            status_dict["partial_video_available"] = bool(sm.get("finalized_segments_count"))
+        except Exception:
+            pass
+    final_mp4 = settings.output_dir / survey_id / "annotated_inference.mp4"
+    if final_mp4.is_file() and final_mp4.stat().st_size > 0:
+        status_dict["annotated_video_available"] = True
+        status_dict["partial_video_available"] = True
+    return status_dict
+
+
+# ==========================================
+# ANNOTATED INFERENCE VIDEO (PROGRESSIVE, FINAL & RECONSTRUCTION)
+# ==========================================
+
+def _load_segments_manifest(survey_id: str) -> dict[str, Any] | None:
+    m_path = settings.processed_data_dir / survey_id / "annotated_segments" / "segments_manifest.json"
+    if not m_path.is_file():
+        return None
+    try:
+        return json.loads(m_path.read_text(encoding="utf-8"))
+    except Exception:
+        return None
+
+
+def _ensure_partial_video_file(survey_id: str) -> Path:
+    seg_dir = settings.processed_data_dir / survey_id / "annotated_segments"
+    manifest = _load_segments_manifest(survey_id)
+    seg_paths: list[Path] = []
+    if manifest:
+        for s in manifest.get("segments") or []:
+            p = Path(s["file_path"])
+            if p.is_file() and p.stat().st_size > 0:
+                seg_paths.append(p)
+    if not seg_paths and seg_dir.is_dir():
+        seg_paths = sorted(p for p in seg_dir.glob("segment_*.mp4") if p.is_file() and p.stat().st_size > 0)
+    if not seg_paths:
+        raise HTTPException(
+            status_code=404,
+            detail="No finalized annotated inference video segments are available yet.",
+        )
+    partial_path = seg_dir / "partial_annotated_inference.mp4"
+    # Rebuild lossless concat whenever new segments exist or partial file missing
+    newest_seg_mtime = max(p.stat().st_mtime for p in seg_paths)
+    if not partial_path.is_file() or partial_path.stat().st_size == 0 or partial_path.stat().st_mtime < newest_seg_mtime:
+        _concat_mp4_segments_lossless(seg_paths, partial_path, ffmpeg_path=settings.ffmpeg_path)
+    return _ensure_within_base(partial_path, seg_dir)
+
+
+@router.get("/surveys/{survey_id}/annotated-video/status")
+def get_annotated_video_status(survey_id: str, db: DBSession):
+    _get_survey_or_404(db, survey_id)
+    out_dir = settings.output_dir / survey_id
+    final_path = out_dir / "annotated_inference.mp4"
+    meta_path = out_dir / "annotated_inference_meta.json"
+
+    final_available = final_path.is_file() and final_path.stat().st_size > 0
+    final_meta: dict[str, Any] | None = None
+    if final_available:
+        if meta_path.is_file():
+            try:
+                final_meta = json.loads(meta_path.read_text(encoding="utf-8"))
+            except Exception:
+                final_meta = None
+        if final_meta is None:
+            art = db.scalars(
+                select(ExportArtifact).where(
+                    ExportArtifact.survey_run_id == survey_id,
+                    ExportArtifact.format == "annotated_video",
+                )
+            ).first()
+            if art and art.metadata_json:
+                try:
+                    final_meta = json.loads(art.metadata_json)
+                except Exception:
+                    final_meta = None
+        if final_meta is None:
+            try:
+                vmeta = extract_video_metadata(final_path)
+                final_meta = {
+                    "survey_run_id": survey_id,
+                    "status": "completed",
+                    "file_path": str(final_path),
+                    "file_size_bytes": final_path.stat().st_size,
+                    "duration_seconds": round(float(vmeta.duration_seconds or 0.0), 3),
+                    "encoded_frame_count": vmeta.frame_count,
+                    "codec_name": vmeta.codec_name,
+                    "pixel_format": vmeta.pixel_format,
+                    "resolution": vmeta.resolution,
+                    "output_mode": "sampled_inference",
+                }
+            except Exception:
+                final_meta = {
+                    "survey_run_id": survey_id,
+                    "status": "completed",
+                    "file_path": str(final_path),
+                    "file_size_bytes": final_path.stat().st_size,
+                }
+
+    seg_manifest = _load_segments_manifest(survey_id)
+    seg_dir = settings.processed_data_dir / survey_id / "annotated_segments"
+    disk_segments = sorted(seg_dir.glob("segment_*.mp4")) if seg_dir.is_dir() else []
+    partial_available = bool(
+        (seg_manifest and (seg_manifest.get("finalized_segments_count") or 0) > 0) or disk_segments
+    )
+
+    readiness = inspect_survey_reconstruction_readiness(survey_id)
+
+    return {
+        "survey_run_id": survey_id,
+        "final_available": final_available,
+        "final_metadata": final_meta,
+        "partial_available": partial_available,
+        "segments_manifest": seg_manifest,
+        "reconstruction_readiness": readiness,
+        "stream_url": (
+            f"{settings.api_prefix}/surveys/{survey_id}/annotated-video"
+            if final_available
+            else None
+        ),
+        "partial_stream_url": (
+            f"{settings.api_prefix}/surveys/{survey_id}/annotated-video?partial=true"
+            if partial_available
+            else None
+        ),
+        "download_url": (
+            f"{settings.api_prefix}/surveys/{survey_id}/exports/annotated_video/download"
+            if final_available
+            else None
+        ),
+        "partial_download_url": (
+            f"{settings.api_prefix}/surveys/{survey_id}/annotated-video/partial/download"
+            if partial_available
+            else None
+        ),
+    }
+
+
+@router.get("/surveys/{survey_id}/annotated-video")
+def stream_annotated_inference_video(
+    survey_id: str,
+    request: Request,
+    db: DBSession,
+    partial: bool = False,
+):
+    _get_survey_or_404(db, survey_id)
+    out_dir = settings.output_dir / survey_id
+    final_path = out_dir / "annotated_inference.mp4"
+    if not partial and final_path.is_file() and final_path.stat().st_size > 0:
+        safe = _ensure_within_base(final_path, out_dir)
+        return _stream_file_with_range(safe, request, media_type="video/mp4")
+
+    if partial or not final_path.is_file():
+        partial_file = _ensure_partial_video_file(survey_id)
+        return _stream_file_with_range(partial_file, request, media_type="video/mp4")
+
+    raise HTTPException(status_code=404, detail="Annotated inference video not available yet.")
+
+
+@router.get("/surveys/{survey_id}/annotated-video/partial/download")
+def download_partial_annotated_video(survey_id: str, db: DBSession):
+    _get_survey_or_404(db, survey_id)
+    partial_file = _ensure_partial_video_file(survey_id)
+    return FileResponse(
+        path=str(partial_file),
+        media_type="video/mp4",
+        filename=f"{survey_id}_partial_annotated_inference.mp4",
+    )
+
+
+@router.get("/surveys/{survey_id}/annotated-video/segments/{segment_index}")
+def stream_annotated_video_segment(
+    survey_id: str,
+    segment_index: int,
+    request: Request,
+    db: DBSession,
+):
+    _get_survey_or_404(db, survey_id)
+    seg_dir = settings.processed_data_dir / survey_id / "annotated_segments"
+    seg_path = seg_dir / f"segment_{segment_index:04d}.mp4"
+    safe = _ensure_within_base(seg_path, seg_dir)
+    return _stream_file_with_range(safe, request, media_type="video/mp4")
+
+
+class ReconstructVideoRequest(BaseModel):
+    resolution_preset: Literal["720p", "1080p", "source"] = "720p"
+    timing_mode: Literal["source_duration", "accelerated"] = "source_duration"
+
+
+@router.post("/surveys/{survey_id}/annotated-video/reconstruct")
+def reconstruct_survey_annotated_video(
+    survey_id: str,
+    db: DBSession,
+    payload: ReconstructVideoRequest | None = None,
+):
+    """Generate annotated_inference.mp4 from existing persisted detections & frames without rerunning detection."""
+    _get_survey_or_404(db, survey_id)
+    req = payload or ReconstructVideoRequest()
+
+    assets = db.scalars(
+        select(PhysicalAsset).where(PhysicalAsset.survey_run_id == survey_id)
+    ).all()
+    track_to_asset: dict[int, dict[str, Any]] = {}
+    for a in assets:
+        try:
+            tids = json.loads(a.supporting_track_ids_json) if a.supporting_track_ids_json else []
+        except Exception:
+            tids = []
+        for tid in tids:
+            track_to_asset[int(tid)] = {
+                "asset_code": a.asset_code,
+                "predicted_class": a.predicted_class,
+                "pole_material": a.pole_material,
+            }
+
+    try:
+        meta = reconstruct_annotated_video_from_artifacts(
+            survey_run_id=survey_id,
+            track_to_asset=track_to_asset,
+            resolution_preset=req.resolution_preset,
+            timing_mode=req.timing_mode,
+        )
+    except RuntimeError as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
+
+    repo.save_export_artifact(
+        db,
+        survey_id,
+        "annotated_video",
+        Path(meta["file_path"]),
+        int(meta.get("sampled_frame_count") or 0),
+        metadata=meta,
+    )
+    return {"survey_run_id": survey_id, "reconstructed": True, "metadata": meta}
+
+
+@router.get("/surveys/{survey_id}/live-inference/frame")
+def get_survey_live_inference_frame(survey_id: str, db: DBSession):
+    _get_survey_or_404(db, survey_id)
+    reports_dir = settings.processed_data_dir / survey_id / "reports"
+    jpeg = live_inference_store.get_preview_frame_jpeg(survey_id, reports_dir=reports_dir)
+    if jpeg is None:
+        raise HTTPException(status_code=404, detail="No live inference preview frame available yet.")
+    return Response(
+        content=jpeg,
+        media_type="image/jpeg",
+        headers={"Cache-Control": "no-store, max-age=0"},
+    )
+
+
+@router.get("/surveys/{survey_id}/live-inference/crop")
+def get_survey_live_inference_crop(survey_id: str, path: str, db: DBSession):
+    _get_survey_or_404(db, survey_id)
+    allowed_det = settings.processed_data_dir / survey_id / "detections"
+    allowed_assets = settings.processed_data_dir / survey_id / "assets"
+    target = Path(path)
+    try:
+        safe = _ensure_within_base(target, allowed_det)
+    except HTTPException:
+        safe = _ensure_within_base(target, allowed_assets)
+    return FileResponse(path=str(safe), media_type="image/jpeg", filename=safe.name)
+
+
+# ==========================================
+# ASSETS, EVIDENCE, GEOLOCATION CONTEXT & MANUAL REVIEW
+# ==========================================
+
+@router.get("/surveys/{survey_id}/assets", response_model=list[PhysicalAssetSummaryResponse])
+def list_survey_assets(survey_id: str, db: DBSession):
+    _get_survey_or_404(db, survey_id)
+    stmt = (
+        select(PhysicalAsset)
+        .where(PhysicalAsset.survey_run_id == survey_id)
+        .options(selectinload(PhysicalAsset.attribute_predictions))
+        .order_by(PhysicalAsset.asset_code)
+    )
+    return db.scalars(stmt).all()
+
+
+@router.get(
+    "/surveys/{survey_id}/assets/review-required",
+    response_model=list[PhysicalAssetSummaryResponse],
+)
+def list_review_required_assets(survey_id: str, db: DBSession):
+    _get_survey_or_404(db, survey_id)
+    stmt = (
+        select(PhysicalAsset)
+        .where(
+            PhysicalAsset.survey_run_id == survey_id,
+            PhysicalAsset.review_required.is_(True),
+        )
+        .options(selectinload(PhysicalAsset.attribute_predictions))
+        .order_by(PhysicalAsset.asset_code)
+    )
+    return db.scalars(stmt).all()
+
+
+@router.get("/assets/{asset_id}")
+def get_asset_details(asset_id: str, db: DBSession):
+    stmt = (
+        select(PhysicalAsset)
+        .where(PhysicalAsset.id == asset_id)
+        .options(
+            selectinload(PhysicalAsset.selected_observations),
+            selectinload(PhysicalAsset.geolocation_estimates),
+            selectinload(PhysicalAsset.classification_results),
+            selectinload(PhysicalAsset.attribute_predictions),
+            selectinload(PhysicalAsset.review_records),
+        )
+    )
+    asset = db.scalars(stmt).first()
+    if asset is None:
+        raise HTTPException(status_code=404, detail="Physical asset not found.")
+    ctx = repo.get_survey_context(db, asset.survey_run_id)
+    evidence_json = None
+    ev_path = (
+        settings.processed_data_dir
+        / asset.survey_run_id
+        / "assets"
+        / asset.asset_code
+        / "evidence.json"
+    )
+    if ev_path.is_file():
+        evidence_json = json.loads(ev_path.read_text(encoding="utf-8"))
+
+    return {
+        "id": asset.id,
+        "survey_run_id": asset.survey_run_id,
+        "survey_context": (
+            {
+                "substation_name": ctx["substation"].name,
+                "feeder_name": ctx["feeder"].name,
+                "network_type": ctx["workspace"].network_type,
+                "survey_name": ctx["survey_run"].name,
+            }
+            if ctx
+            else None
+        ),
+        "asset_code": asset.asset_code,
+        "association_status": asset.association_status,
+        "supporting_track_ids": json.loads(asset.supporting_track_ids_json) if asset.supporting_track_ids_json else [],
+        "predicted_class": asset.predicted_class,
+        "detection_confidence": asset.detection_confidence,
+        "classification_confidence": asset.classification_confidence,
+        "detection_model_version": asset.detection_model_version,
+        "classification_model_version": asset.classification_model_version,
+        "latitude": asset.latitude,
+        "longitude": asset.longitude,
+        "coordinate_method": asset.coordinate_method,
+        "coordinate_status": asset.coordinate_status,
+        "coordinate_quality_score": asset.coordinate_quality_score,
+        "gps_dispersion_meters": asset.gps_dispersion_meters,
+        "pole_material": asset.pole_material,
+        "material_confidence": asset.material_confidence,
+        "source_video": asset.source_video,
+        "source_srt": asset.source_srt,
+        "source_frame_index": asset.source_frame_index,
+        "global_frame_index": asset.global_frame_index,
+        "recording_timestamp": asset.recording_timestamp,
+        "review_required": asset.review_required,
+        "review_reason": asset.review_reason,
+        "top_view_image_path": asset.top_view_image_path,
+        "classification_image_path": asset.classification_image_path,
+        "evidence": evidence_json,
+        "selected_observations": [
+            {
+                "view_type": o.view_type,
+                "frame_index": o.frame_index,
+                "source_frame_index": o.source_frame_index,
+                "timestamp_ms": o.timestamp_ms,
+                "playback_timestamp": o.playback_timestamp,
+                "source_video": o.source_video,
+                "bbox": json.loads(o.bbox_json) if o.bbox_json else [],
+                "detection_confidence": o.detection_confidence,
+                "suitability_score": o.suitability_score,
+                "selection_method": o.selection_method,
+                "image_path": o.image_path,
+                "evidence": json.loads(o.evidence_json) if o.evidence_json else {},
+                "requires_review": o.requires_review,
+                "review_reason": o.review_reason,
+            }
+            for o in asset.selected_observations
+        ],
+        "geolocation_estimates": [
+            {
+                "latitude": g.latitude,
+                "longitude": g.longitude,
+                "coordinate_method": g.coordinate_method,
+                "coordinate_status": g.coordinate_status,
+                "selected_frame_index": g.selected_frame_index,
+                "selected_telemetry_index": g.selected_telemetry_index,
+                "gps_neighbourhood_size": g.gps_neighbourhood_size,
+                "gps_repeat_count": g.gps_repeat_count,
+                "gps_cluster_size": g.gps_cluster_size,
+                "gps_dispersion_meters": g.gps_dispersion_meters,
+                "top_view_suitability": g.top_view_suitability,
+                "coordinate_quality_score": g.coordinate_quality_score,
+                "review_required": g.review_required,
+                "review_reason": g.review_reason,
+                "diagnostics": json.loads(g.diagnostics_json) if g.diagnostics_json else {},
+            }
+            for g in asset.geolocation_estimates
+        ],
+        "classification_results": [
+            {
+                "predicted_class": c.predicted_class,
+                "confidence": c.confidence,
+                "probabilities": json.loads(c.probabilities_json) if c.probabilities_json else {},
+                "model_name": c.model_name,
+                "model_version": c.model_version,
+                "used_top_region": c.used_top_region,
+                "observations_used": c.observations_used,
+                "contextual_mismatch": c.contextual_mismatch,
+                "review_required": c.review_required,
+                "review_reason": c.review_reason,
+            }
+            for c in asset.classification_results
+        ],
+        "attribute_predictions": [
+            {
+                "attribute_name": ap.attribute_name,
+                "predicted_value": ap.predicted_value,
+                "confidence": ap.confidence,
+                "model_name": ap.model_name,
+                "model_version": ap.model_version,
+                "availability_status": ap.availability_status,
+                "details": ap.details,
+            }
+            for ap in asset.attribute_predictions
+        ],
+        "reviews": [
+            {
+                "id": r.id,
+                "reviewer": r.reviewer,
+                "decision": r.decision,
+                "reviewed_class": r.reviewed_class,
+                "reviewed_latitude": r.reviewed_latitude,
+                "reviewed_longitude": r.reviewed_longitude,
+                "reviewed_material": r.reviewed_material,
+                "notes": r.notes,
+                "created_at": r.created_at.isoformat(),
+            }
+            for r in asset.review_records
+        ],
+    }
+
+
+@router.get("/assets/{asset_id}/geolocation-context")
+def get_asset_geolocation_context(
+    asset_id: str,
+    db: DBSession,
+    window: int = Query(default=6, ge=1, le=120),
+):
+    """Return neighbouring SRT entries around the selected top-view observation for GPS review."""
+    if window not in {6, 15, 30, 60}:
+        raise HTTPException(status_code=422, detail="window must be one of 6, 15, 30, or 60.")
+    stmt = (
+        select(PhysicalAsset)
+        .where(PhysicalAsset.id == asset_id)
+        .options(selectinload(PhysicalAsset.geolocation_estimates))
+    )
+    asset = db.scalars(stmt).first()
+    if asset is None:
+        raise HTTPException(status_code=404, detail="Physical asset not found.")
+
+    geo = asset.geolocation_estimates[-1] if asset.geolocation_estimates else None
+    center_idx = geo.selected_telemetry_index if geo else None
+    session_rec = (
+        db.get(RecordingSessionRecord, asset.session_id) if asset.session_id else None
+    )
+
+    telemetry_path = (
+        Path(session_rec.master_telemetry_path)
+        if session_rec and session_rec.master_telemetry_path
+        else settings.processed_data_dir
+        / asset.survey_run_id
+        / "sessions"
+        / "session_001"
+        / "telemetry"
+        / "master_telemetry.jsonl"
+    )
+    if not telemetry_path.is_file() or center_idx is None:
+        return {
+            "asset_id": asset.id,
+            "asset_code": asset.asset_code,
+            "window": window,
+            "selected_latitude": asset.latitude,
+            "selected_longitude": asset.longitude,
+            "entries": [],
+        }
+
+    records = [
+        json.loads(line)
+        for line in telemetry_path.read_text(encoding="utf-8").splitlines()
+        if line.strip()
+    ]
+    start_i = max(0, center_idx - window)
+    end_i = min(len(records), center_idx + window + 1)
+
+    rep_lat = asset.latitude
+    rep_lon = asset.longitude
+    entries = []
+    for idx in range(start_i, end_i):
+        rec = records[idx]
+        lat = rec.get("latitude")
+        lon = rec.get("longitude")
+        dist_m = None
+        in_cluster = False
+        if (
+            rep_lat is not None
+            and rep_lon is not None
+            and is_valid_coordinate(lat, lon)
+        ):
+            dist_m = round(haversine_meters(rep_lat, rep_lon, float(lat), float(lon)), 3)
+            in_cluster = dist_m <= settings.gps_cluster_radius_meters
+
+        entries.append(
+            {
+                "relative_entry": idx - center_idx,
+                "telemetry_index": idx,
+                "frame_index": rec.get("global_frame_index"),
+                "recording_timestamp": rec.get("original_recording_timestamp"),
+                "latitude": lat,
+                "longitude": lon,
+                "relative_altitude": rec.get("relative_altitude"),
+                "distance_from_selected_m": dist_m,
+                "in_cluster": in_cluster,
+                "is_selected_center": idx == center_idx,
+            }
+        )
+
+    return {
+        "asset_id": asset.id,
+        "asset_code": asset.asset_code,
+        "window": window,
+        "selected_latitude": rep_lat,
+        "selected_longitude": rep_lon,
+        "coordinate_status": asset.coordinate_status,
+        "coordinate_method": asset.coordinate_method,
+        "gps_dispersion_meters": asset.gps_dispersion_meters,
+        "entries": entries,
+    }
+
+
+@router.get("/assets/{asset_id}/images/{view_type}")
+def get_asset_evidence_image(
+    asset_id: str,
+    view_type: Literal["top_view", "classification_view", "full_view", "material_view", "annotated_frame"],
+    db: DBSession,
+):
+    asset = db.get(PhysicalAsset, asset_id)
+    if asset is None:
+        raise HTTPException(status_code=404, detail="Physical asset not found.")
+    allowed_base = settings.processed_data_dir / asset.survey_run_id / "assets"
+    asset_dir = allowed_base / asset.asset_code
+    candidate_map = {
+        "top_view": Path(asset.top_view_image_path) if asset.top_view_image_path else asset_dir / "top_view.jpg",
+        "classification_view": Path(asset.classification_image_path) if asset.classification_image_path else asset_dir / "classification_view.jpg",
+        "full_view": asset_dir / "full_view.jpg",
+        "material_view": asset_dir / "material_view.jpg",
+        "annotated_frame": asset_dir / "annotated_frame.jpg",
+    }
+    target = candidate_map[view_type]
+    if not target.is_file():
+        raise HTTPException(status_code=404, detail=f"{view_type} image not available for asset.")
+    safe_file = _ensure_within_base(target, allowed_base)
+    return FileResponse(path=str(safe_file), media_type="image/jpeg", filename=safe_file.name)
+
+
+@router.post("/assets/{asset_id}/review")
+def submit_asset_review(
+    asset_id: str,
+    payload: ManualReviewRequest,
+    db: DBSession,
+):
+    if (payload.reviewed_latitude is None) != (payload.reviewed_longitude is None):
+        raise HTTPException(
+            status_code=422,
+            detail="Provide both reviewed_latitude and reviewed_longitude together.",
+        )
+    try:
+        rev = repo.record_manual_review(
+            db=db,
+            asset_id=asset_id,
+            reviewer=payload.reviewer,
+            decision=payload.decision,
+            reviewed_class=payload.reviewed_class,
+            reviewed_latitude=payload.reviewed_latitude,
+            reviewed_longitude=payload.reviewed_longitude,
+            reviewed_material=payload.reviewed_material,
+            reviewed_top_view_frame=payload.reviewed_top_view_frame,
+            reviewed_classification_view_frame=payload.reviewed_classification_view_frame,
+            notes=payload.notes,
+        )
+    except ValueError as exc:
+        raise HTTPException(status_code=404, detail=str(exc)) from exc
+    return {
+        "review_id": rev.id,
+        "physical_asset_id": rev.physical_asset_id,
+        "decision": rev.decision,
+        "created_at": rev.created_at.isoformat(),
+    }
+
+
+# ==========================================
+# EXPORTS, EXCEL PREVIEW, ARTIFACTS & REPORTS
+# ==========================================
+
+@router.get("/surveys/{survey_id}/exports", response_model=list[ExportArtifactResponse])
+def list_survey_exports(survey_id: str, db: DBSession):
+    _get_survey_or_404(db, survey_id)
+    stmt = select(ExportArtifact).where(ExportArtifact.survey_run_id == survey_id)
+    return db.scalars(stmt).all()
+
+
+@router.get("/surveys/{survey_id}/excel-preview")
+def get_excel_preview(survey_id: str, db: DBSession):
+    _get_survey_or_404(db, survey_id)
+    rows = repo.build_asset_export_rows(db, survey_id)
+    columns = load_excel_column_mapping()
+    xlsx_path = settings.output_dir / survey_id / "asset_inventory.xlsx"
+    sheets = ["Asset Inventory"]
+    if xlsx_path.is_file():
+        try:
+            import openpyxl
+
+            wb = openpyxl.load_workbook(str(xlsx_path), read_only=True)
+            if wb.sheetnames:
+                sheets = list(wb.sheetnames)
+            wb.close()
+        except Exception:
+            pass
+    return {
+        "survey_run_id": survey_id,
+        "workbook_exists": xlsx_path.is_file(),
+        "workbook_size_bytes": xlsx_path.stat().st_size if xlsx_path.is_file() else 0,
+        "sheets": sheets,
+        "columns": columns,
+        "total_rows": len(rows),
+        "review_required_rows": sum(1 for r in rows if r["review_required"]),
+        "rows": rows,
+    }
+
+
+@router.post("/surveys/{survey_id}/exports/regenerate")
+def regenerate_survey_exports(survey_id: str, db: DBSession):
+    _get_survey_or_404(db, survey_id)
+    try:
+        exports = repo.regenerate_exports_from_db(db, survey_id)
+        return {"survey_run_id": survey_id, "regenerated": True, "exports": exports}
+    except ValueError as exc:
+        raise HTTPException(status_code=404, detail=str(exc)) from exc
+
+
+@router.get("/surveys/{survey_id}/artifacts")
+def list_all_survey_artifacts(survey_id: str, db: DBSession):
+    """Inventory all generated preparation, inference, and export artifacts with real availability."""
+    _get_survey_or_404(db, survey_id)
+    proc_dir = settings.processed_data_dir / survey_id
+    out_dir = settings.output_dir / survey_id
+
+    artifacts: list[dict[str, Any]] = []
+
+    def add_artifact(name: str, category: str, path: Path, download_url: str | None, session_id: str | None = None):
+        exists = path.is_file()
+        artifacts.append(
+            {
+                "name": name,
+                "category": category,
+                "session_id": session_id,
+                "available": exists,
+                "file_size_bytes": path.stat().st_size if exists else 0,
+                "download_url": download_url if exists else None,
+            }
+        )
+
+    add_artifact(
+        "Input Manifest",
+        "manifest",
+        proc_dir / "manifests" / "input_manifest.json",
+        f"{settings.api_prefix}/surveys/{survey_id}/input-validation",
+    )
+    add_artifact(
+        "Session Manifest",
+        "manifest",
+        proc_dir / "manifests" / "session_manifest.json",
+        f"{settings.api_prefix}/surveys/{survey_id}/sessions",
+    )
+
+    sessions_dir = proc_dir / "sessions"
+    if sessions_dir.is_dir():
+        for s_dir in sorted(sessions_dir.iterdir()):
+            if not s_dir.is_dir():
+                continue
+            sid = s_dir.name
+            base_dl = f"{settings.api_prefix}/surveys/{survey_id}/sessions/{sid}/download"
+            add_artifact("Merged Video", "video", s_dir / "video" / "merged_video.mp4", f"{base_dl}/merged_video", sid)
+            add_artifact("Video Merge Report", "report", s_dir / "video" / "video_merge_report.json", f"{base_dl}/video_merge_report", sid)
+            add_artifact("Master SRT", "telemetry", s_dir / "telemetry" / "master.srt", f"{base_dl}/master_srt", sid)
+            add_artifact("Structured Telemetry (JSONL)", "telemetry", s_dir / "telemetry" / "master_telemetry.jsonl", f"{base_dl}/master_telemetry", sid)
+            add_artifact("SRT Merge Report", "report", s_dir / "telemetry" / "srt_merge_report.json", f"{base_dl}/srt_merge_report", sid)
+            add_artifact("Frame Mapping (JSONL)", "synchronization", s_dir / "synchronization" / "frame_mapping.jsonl", f"{base_dl}/frame_mapping", sid)
+            add_artifact("Synchronization Report", "report", s_dir / "synchronization" / "sync_report.json", f"{base_dl}/sync_report", sid)
+
+    export_defs = [
+        ("Annotated Inference Video (MP4)", "video", "annotated_inference.mp4", "annotated_video"),
+        ("Asset Inventory Excel", "excel", "asset_inventory.xlsx", "xlsx"),
+        ("Technical Report Excel", "excel", "technical_report.xlsx", "technical_xlsx"),
+        ("Asset Inventory CSV", "csv", "asset_inventory.csv", "csv"),
+        ("Assets KML", "gis", "assets.kml", "kml"),
+        ("Assets GeoJSON", "gis", "assets.geojson", "geojson"),
+        ("Assets JSON", "json", "assets.json", "json"),
+        ("Processing Report", "report", "processing_report.json", "report"),
+    ]
+    for label, cat, fname, fmt in export_defs:
+        add_artifact(
+            label,
+            cat,
+            out_dir / fname,
+            f"{settings.api_prefix}/surveys/{survey_id}/exports/{fmt}/download",
+        )
+
+    seg_manifest = _load_segments_manifest(survey_id)
+    if seg_manifest and (seg_manifest.get("finalized_segments_count") or 0) > 0:
+        partial_p = proc_dir / "annotated_segments" / "partial_annotated_inference.mp4"
+        seg_size = (
+            partial_p.stat().st_size
+            if partial_p.is_file()
+            else sum(int(s.get("size_bytes") or 0) for s in seg_manifest.get("segments") or [])
+        )
+        artifacts.append(
+            {
+                "name": "Partial Annotated Inference Video (Progressive Segments)",
+                "category": "video",
+                "session_id": None,
+                "available": True,
+                "file_size_bytes": seg_size,
+                "download_url": f"{settings.api_prefix}/surveys/{survey_id}/annotated-video/partial/download",
+            }
+        )
+
+    return {"survey_run_id": survey_id, "artifacts": artifacts}
+
+
+@router.get("/surveys/{survey_id}/exports/{export_format}/download")
+def download_survey_export(
+    survey_id: str,
+    export_format: Literal["xlsx", "technical_xlsx", "csv", "kml", "geojson", "json", "report", "annotated_video"],
+    db: DBSession,
+):
+    _get_survey_or_404(db, survey_id)
+    allowed_base = settings.output_dir / survey_id
+    art = db.scalars(
+        select(ExportArtifact).where(
+            ExportArtifact.survey_run_id == survey_id,
+            ExportArtifact.format == export_format,
+        )
+    ).first()
+    if art is None:
+        if export_format == "annotated_video" and (allowed_base / "annotated_inference.mp4").is_file():
+            safe_file = _ensure_within_base(allowed_base / "annotated_inference.mp4", allowed_base)
+            return FileResponse(
+                path=str(safe_file),
+                media_type="video/mp4",
+                filename=f"{survey_id}_annotated_inference.mp4",
+            )
+        raise HTTPException(status_code=404, detail=f"Export format '{export_format}' not found for survey.")
+
+    safe_file = _ensure_within_base(Path(art.file_path), allowed_base)
+
+    media_types = {
+        "xlsx": "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
+        "technical_xlsx": "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
+        "csv": "text/csv",
+        "kml": "application/vnd.google-earth.kml+xml",
+        "geojson": "application/geo+json",
+        "json": "application/json",
+        "report": "application/json",
+        "annotated_video": "video/mp4",
+    }
+    dl_name = f"{survey_id}_{safe_file.name}" if export_format == "annotated_video" else safe_file.name
+    return FileResponse(
+        path=str(safe_file),
+        media_type=media_types[export_format],
+        filename=dl_name,
+    )
+
+
+@router.get("/surveys/{survey_id}/report")
+def get_survey_processing_report(survey_id: str, db: DBSession):
+    _get_survey_or_404(db, survey_id)
+    report_path = settings.output_dir / survey_id / "processing_report.json"
+    if not report_path.is_file():
+        raise HTTPException(status_code=404, detail="Processing report not found for survey.")
+    return json.loads(report_path.read_text(encoding="utf-8"))
+
+
+# ==========================================
+# SETTINGS & SYSTEM DIAGNOSTICS
+# ==========================================
+
+@router.get("/settings")
+def get_application_settings():
+    return {
+        "read_only": {
+            "app_name": settings.app_name,
+            "app_version": settings.app_version,
+            "environment": settings.environment,
+            "api_host": settings.api_host,
+            "api_port": settings.api_port,
+            "api_prefix": settings.api_prefix,
+            "raw_data_dir": str(settings.raw_data_dir),
+            "processed_data_dir": str(settings.processed_data_dir),
+            "output_dir": str(settings.output_dir),
+            "models_dir": str(settings.models_dir),
+            "models_config_path": str(settings.models_config_path),
+            "excel_column_mapping_path": str(settings.excel_column_mapping_path),
+            "ffmpeg_path": settings.ffmpeg_path,
+            "ffprobe_path": settings.ffprobe_path,
+            "max_processing_workers": settings.max_processing_workers,
+            "allowed_input_roots": settings.allowed_input_roots,
+        },
+        "runtime_configurable": {
+            "inference_device": settings.inference_device,
+            "frame_sample_interval": settings.frame_sample_interval,
+            "default_target_sampling_fps": settings.default_target_sampling_fps,
+            "default_sampling_mode": settings.default_sampling_mode,
+            "default_detection_runtime": settings.default_detection_runtime,
+            "cpu_inference_threads": settings.cpu_inference_threads,
+            "annotated_video_resolution": settings.annotated_video_resolution,
+            "annotated_video_timing_mode": settings.annotated_video_timing_mode,
+            "logical_merge_only": settings.logical_merge_only,
+            "video_merge_fallback_strategy": settings.video_merge_fallback_strategy,
+            "session_max_temporal_gap_seconds": settings.session_max_temporal_gap_seconds,
+            "session_max_spatial_gap_meters": settings.session_max_spatial_gap_meters,
+            "sync_tolerance_ms": settings.sync_tolerance_ms,
+            "detection_confidence_threshold": settings.detection_confidence_threshold,
+            "classification_min_confidence": settings.classification_min_confidence,
+            "gps_neighbourhood_frames": settings.gps_neighbourhood_frames,
+            "gps_cluster_radius_meters": settings.gps_cluster_radius_meters,
+            "top_view_min_suitability_score": settings.top_view_min_suitability_score,
+            "excel_thumbnail_width": settings.excel_thumbnail_width,
+            "excel_thumbnail_height": settings.excel_thumbnail_height,
+            "excel_embed_thumbnails": settings.excel_embed_thumbnails,
+            "enable_optional_attributes": settings.enable_optional_attributes,
+        },
+    }
+
+
+@router.patch("/settings")
+def update_runtime_settings(payload: RuntimeSettingsUpdate):
+    updates = payload.model_dump(exclude_none=True)
+    for field_name, val in updates.items():
+        if hasattr(settings, field_name):
+            setattr(settings, field_name, val)
+    return get_application_settings()
+
+
+@router.get("/diagnostics")
+def run_system_diagnostics(db: DBSession):
+    db_ok = False
+    alembic_rev = None
+    try:
+        db.execute(text("SELECT 1"))
+        db_ok = True
+        row = db.execute(text("SELECT version_num FROM alembic_version LIMIT 1")).first()
+        alembic_rev = row[0] if row else None
+    except Exception:
+        pass
+
+    ffmpeg_ok = shutil.which(settings.ffmpeg_path) is not None
+    ffprobe_ok = shutil.which(settings.ffprobe_path) is not None
+    raw_ok = settings.raw_data_dir.exists()
+    out_ok = settings.output_dir.exists() or settings.output_dir.parent.exists()
+
+    disk_usage = shutil.disk_usage(settings.project_root)
+    free_gb = round(disk_usage.free / (1024 ** 3), 2)
+    total_gb = round(disk_usage.total / (1024 ** 3), 2)
+
+    ml_runtimes = get_runtime_capabilities()
+    cuda_available = False
+    if ml_runtimes.get("torch"):
+        try:
+            import torch  # type: ignore
+
+            cuda_available = bool(torch.cuda.is_available())
+        except Exception:
+            cuda_available = False
+
+    model_avail = ModelRegistry(device=settings.inference_device).check_availability()
+
+    return {
+        "backend_connectivity": True,
+        "database_connected": db_ok,
+        "alembic_revision": alembic_rev,
+        "ffmpeg_available": ffmpeg_ok,
+        "ffprobe_available": ffprobe_ok,
+        "raw_data_dir_accessible": raw_ok,
+        "output_dir_accessible": out_ok,
+        "disk_free_gb": free_gb,
+        "disk_total_gb": total_gb,
+        "worker_max_threads": settings.max_processing_workers,
+        "cpu_topology": detect_cpu_topology(),
+        "inference_device": settings.inference_device,
+        "resolved_device": resolve_inference_device(settings.inference_device),
+        "cuda_available": cuda_available,
+        "ml_runtimes": ml_runtimes,
+        "models": model_avail,
+    }
+
+
+@router.get("/diagnostics/report")
+def download_diagnostics_report(db: DBSession):
+    data = run_system_diagnostics(db)
+    content = json.dumps(data, indent=2)
+    return StreamingResponse(
+        iter([content.encode("utf-8")]),
+        media_type="application/json",
+        headers={"Content-Disposition": 'attachment; filename="msedcl_diagnostics_report.json"'},
+    )

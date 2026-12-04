@@ -1,0 +1,116 @@
+version: "1.0"
+
+models:
+  pole_detector:
+    name: "pole_detector"
+    task: "detection"
+    architecture: "rtdetr"
+    format: "pt"
+    weights_path: "models/detection/RT-detr-best.pt"
+    required: true
+    device: "auto"
+    batch_size: 1
+    input_width: 1280
+    input_height: 1280
+    confidence_threshold: 0.35
+    iou_threshold: 0.45
+    model_version: "rtdetr_x_fresh_1280_v8.4.80"
+    class_mapping:
+      0: "electrical_pole"
+    preprocessing:
+      color_space: "RGB"
+      normalize: true
+      scale: 0.00392156862745098
+
+  pole_classifier:
+    name: "pole_classifier"
+    task: "classification"
+    architecture: "hierarchical_convnext_tiny"
+    format: "pt"
+    weights_path: "models/classification/pole_type/best.pt"
+    architecture_module: "backend.app.engines.models.hier_convnext"
+    required: true
+    device: "auto"
+    batch_size: 1
+    input_width: 384
+    input_height: 768
+    confidence_threshold: 0.60
+    model_version: "B_hier_full_epoch28"
+    supports_top_region: true
+    requires_top_region: false
+    top_region_ratio: 0.40
+    class_mapping:
+      0: "11kv_pole"
+      1: "33kv_pole"
+      2: "dtc"
+      3: "lt_pole"
+    preprocessing:
+      color_space: "RGB"
+      normalize: true
+      mean: [0.485, 0.456, 0.406]
+      std: [0.229, 0.224, 0.225]
+    hierarchy:
+      strategy: "hierarchical_group_voltage"
+      expected_classes:
+        - "11kv_pole"
+        - "33kv_pole"
+        - "dtc"
+        - "lt_pole"
+      extra:
+        group_head_classes: ["ht", "dtc", "lt_pole"]
+        voltage_head_classes: ["11kv_pole", "33kv_pole"]
+        checkpoint_experiment: "B"
+        checkpoint_epoch: 28
+        probability_mode: "raw"
+    calibration:
+      enabled: false
+      temperature: 1.0
+
+  pole_material:
+    name: "pole_material"
+    task: "attribute"
+    attribute_name: "pole_material"
+    architecture: "classifier"
+    format: "pth"
+    weights_path: "models/attributes/pole_material/best.pth"
+    architecture_module: null
+    required: false
+    device: "auto"
+    batch_size: 1
+    input_width: 224
+    input_height: 224
+    confidence_threshold: 0.50
+    model_version: "awaiting_weights"
+    class_mapping:
+      0: "rsj"
+      1: "psc"
+    preprocessing:
+      color_space: "RGB"
+      normalize: true
+      mean: [0.485, 0.456, 0.406]
+      std: [0.229, 0.224, 0.225]
+
+  transformer_attributes:
+    name: "transformer_attributes"
+    task: "attribute"
+    attribute_name: "transformer_mount_type"
+    architecture: "classifier"
+    format: "pth"
+    weights_path: "models/attributes/transformer_attributes.pth"
+    architecture_module: null
+    required: false
+    device: "auto"
+    batch_size: 1
+    input_width: 224
+    input_height: 224
+    confidence_threshold: 0.50
+    model_version: "optional_unconfigured"
+    class_mapping:
+      0: "single_pole_mounted"
+      1: "double_pole_mounted"
+      2: "plinth_mounted"
+    preprocessing:
+      color_space: "RGB"
+      normalize: true
+      mean: [0.485, 0.456, 0.406]
+      std: [0.229, 0.224, 0.225]
