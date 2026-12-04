@@ -1,0 +1,65 @@
+# Python
+.venv/
+venv/
+__pycache__/
+*.py[cod]
+.pytest_cache/
+.mypy_cache/
+.ruff_cache/
+*.egg-info/
+
+# Frontend
+node_modules/
+.next/
+out/
+dist/
+build/
+
+# Environment and credentials
+.env
+.env.*
+!.env.example
+*.pem
+*.key
+
+# Confidential company data
+data/
+*.mp4
+*.MP4
+*.avi
+*.mov
+*.srt
+*.SRT
+*.xlsx
+*.csv
+*.kml
+*.kmz
+*.geojson
+*.gdb/
+
+# AI models
+models/
+*.pt
+*.pth
+*.onnx
+*.engine
+*.safetensors
+
+# Generated outputs
+logs/
+*.log
+outputs/
+runs/
+checkpoints/
+*.db
+*.sqlite
+*.sqlite3
+
+# IDE and OS
+.vscode/
+.idea/
+Thumbs.db
+.DS_Store
+
+# Jupyter
+.ipynb_checkpoints/
