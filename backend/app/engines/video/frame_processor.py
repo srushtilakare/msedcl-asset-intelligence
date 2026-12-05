@@ -544,3 +544,183 @@ def iter_session_frames(
                 global_counter = max(global_counter, global_idx + 1)
         finally:
             cap.release()
+
+
+def load_frame_mapping_records(frame_mapping_path: str | Path) -> list[dict[str, Any]]:
+    """Load ordered frame synchronization records from frame_mapping.jsonl."""
+    path = Path(frame_mapping_path).resolve()
+    if not path.is_file():
+        return []
+    records: list[dict[str, Any]] = []
+    with path.open("r", encoding="utf-8") as handle:
+        for line in handle:
+            text = line.strip()
+            if text:
+                records.append(json.loads(text))
+    records.sort(key=lambda r: int(r["global_frame_index"]))
+    return records
+
+
+def iter_selected_session_frames(
+    session: dict,
+    merge_report: dict,
+    frame_mapping_path: str | Path,
+    target_global_indices: list[int] | set[int],
+    resize_width: int | None = None,
+    cancel_check: Callable[[], bool] | None = None,
+    profiler: Any | None = None,
+) -> Iterator[DecodedFrame]:
+    """
+    Decode only a deterministic set of global_frame_index frames from a session,
+    preserving exact source/global frame identity, presentation timestamps, and telemetry.
+    """
+    targets = set(int(i) for i in target_global_indices)
+    if not targets:
+        return
+
+    target_width = resize_width if resize_width is not None else settings.inference_resize_width
+    mapping_path = Path(frame_mapping_path).resolve()
+    reencoded = bool(merge_report.get("reencoded"))
+    merged_video = merge_report.get("merged_video_path")
+
+    def _record_prof(key: str, dt: float) -> None:
+        if profiler is not None:
+            profiler.record(key, dt)
+
+    if reencoded and merged_video and Path(merged_video).exists():
+        global_map = _load_global_frame_mapping(mapping_path)
+        max_target = max(targets)
+        cap = cv2.VideoCapture(str(merged_video))
+        if not cap.isOpened():
+            raise RuntimeError(f"Failed to open merged video for recovery decoding: {merged_video}")
+        try:
+            frame_idx = 0
+            while frame_idx <= max_target:
+                if cancel_check and cancel_check():
+                    return
+                if frame_idx not in targets:
+                    t_dec0 = time.perf_counter()
+                    ok = cap.grab()
+                    _record_prof("video_decoding_s", time.perf_counter() - t_dec0)
+                    if not ok:
+                        break
+                    frame_idx += 1
+                    continue
+
+                t_dec0 = time.perf_counter()
+                ok, frame = cap.read()
+                _record_prof("video_decoding_s", time.perf_counter() - t_dec0)
+                if not ok or frame is None:
+                    break
+                rec = global_map.get(
+                    frame_idx,
+                    {
+                        "global_frame_index": frame_idx,
+                        "source_frame_index": frame_idx,
+                        "source_video": str(merged_video),
+                        "source_clip_index": 1,
+                        "global_pts_ms": 0.0,
+                        "global_playback_timestamp": "00:00:00.000",
+                        "telemetry_missing_from_mapping": True,
+                    },
+                )
+                orig_h, orig_w = frame.shape[:2]
+                scale_x = 1.0
+                scale_y = 1.0
+                out_frame = frame
+                if target_width and orig_w > target_width:
+                    new_h = max(1, int(round(orig_h * (target_width / orig_w))))
+                    out_frame = cv2.resize(frame, (target_width, new_h), interpolation=cv2.INTER_AREA)
+                    scale_x = orig_w / out_frame.shape[1]
+                    scale_y = orig_h / out_frame.shape[0]
+                yield DecodedFrame(
+                    global_frame_index=frame_idx,
+                    source_frame_index=int(rec.get("source_frame_index", frame_idx)),
+                    source_video=str(rec.get("source_video", merged_video)),
+                    source_clip_index=int(rec.get("source_clip_index", 1)),
+                    global_pts_ms=float(rec.get("global_pts_ms", 0.0)),
+                    global_playback_timestamp=str(rec.get("global_playback_timestamp", "00:00:00.000")),
+                    image_bgr=out_frame,
+                    original_width=orig_w,
+                    original_height=orig_h,
+                    scale_x=scale_x,
+                    scale_y=scale_y,
+                    telemetry=rec,
+                    original_bgr=frame,
+                )
+                frame_idx += 1
+        finally:
+            cap.release()
+        return
+
+    global_map = _load_global_frame_mapping(mapping_path)
+    targets_by_clip: dict[tuple[str, int], dict[int, dict]] = {}
+    for gidx in sorted(targets):
+        rec = global_map.get(gidx)
+        if rec is None:
+            continue
+        v_key = str(Path(rec["source_video"]).resolve())
+        c_idx = int(rec.get("source_clip_index", 1))
+        src_idx = int(rec["source_frame_index"])
+        targets_by_clip.setdefault((v_key, c_idx), {})[src_idx] = rec
+
+    clip_offsets = merge_report.get("clip_offsets") or []
+    for clip in clip_offsets:
+        v_path = str(Path(clip["video_path"]).resolve())
+        clip_idx = int(clip["clip_index"])
+        clip_targets = targets_by_clip.get((v_path, clip_idx))
+        if not clip_targets:
+            continue
+
+        max_src_idx = max(clip_targets.keys())
+        cap = cv2.VideoCapture(v_path)
+        if not cap.isOpened():
+            raise RuntimeError(f"Failed to open source video for recovery decoding: {v_path}")
+        try:
+            src_idx = 0
+            while src_idx <= max_src_idx:
+                if cancel_check and cancel_check():
+                    return
+                rec = clip_targets.get(src_idx)
+                if rec is None:
+                    t_dec0 = time.perf_counter()
+                    ok = cap.grab()
+                    _record_prof("video_decoding_s", time.perf_counter() - t_dec0)
+                    if not ok:
+                        break
+                    src_idx += 1
+                    continue
+
+                t_dec0 = time.perf_counter()
+                ok, frame = cap.read()
+                _record_prof("video_decoding_s", time.perf_counter() - t_dec0)
+                if not ok or frame is None:
+                    break
+
+                orig_h, orig_w = frame.shape[:2]
+                scale_x = 1.0
+                scale_y = 1.0
+                out_frame = frame
+                if target_width and orig_w > target_width:
+                    new_h = max(1, int(round(orig_h * (target_width / orig_w))))
+                    out_frame = cv2.resize(frame, (target_width, new_h), interpolation=cv2.INTER_AREA)
+                    scale_x = orig_w / out_frame.shape[1]
+                    scale_y = orig_h / out_frame.shape[0]
+                yield DecodedFrame(
+                    global_frame_index=int(rec["global_frame_index"]),
+                    source_frame_index=src_idx,
+                    source_video=v_path,
+                    source_clip_index=clip_idx,
+                    global_pts_ms=float(rec.get("global_pts_ms", 0.0)),
+                    global_playback_timestamp=str(rec.get("global_playback_timestamp", "00:00:00.000")),
+                    image_bgr=out_frame,
+                    original_width=orig_w,
+                    original_height=orig_h,
+                    scale_x=scale_x,
+                    scale_y=scale_y,
+                    telemetry=rec,
+                    original_bgr=frame,
+                )
+                src_idx += 1
+        finally:
+            cap.release()

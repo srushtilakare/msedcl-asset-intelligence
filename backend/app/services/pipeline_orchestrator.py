@@ -28,7 +28,32 @@ from backend.app.engines.classification.pole_classifier import (
     AssetClassificationResult,
     classify_physical_pole,
 )
-from backend.app.engines.detection.pole_detector import PoleDetectorEngine
+from backend.app.engines.enhancement.enhancement_config import resolve_enhancement_config
+from backend.app.engines.enhancement.enhancement_evaluator import (
+    build_image_enhancement_report,
+    save_image_enhancement_artifacts,
+)
+from backend.app.engines.enhancement.enhancement_validator import process_asset_image_enhancement
+from backend.app.engines.detection.adaptive_recovery import (
+    detect_recovery_windows,
+    resolve_adaptive_recovery_config,
+    select_recovery_frames,
+)
+from backend.app.engines.detection.coverage import (
+    build_detection_coverage_report,
+    save_detection_coverage_report,
+)
+from backend.app.engines.detection.pole_detector import (
+    PoleDetectionRecord,
+    PoleDetectorEngine,
+    validate_detection_configuration,
+)
+from backend.app.engines.detection.selective_inference import (
+    generate_tile_grid,
+    plan_secondary_inference_targets,
+    reconcile_same_frame_detections,
+    resolve_secondary_inference_config,
+)
 from backend.app.engines.export.excel_exporter import (
     export_excel_workbook,
     export_technical_excel_workbook,
@@ -40,19 +65,54 @@ from backend.app.engines.export.gis_exporter import (
     export_kml,
     export_processing_report,
 )
+from backend.app.engines.geolocation.geolocation_reports import (
+    apply_coordinate_conflicts_to_results,
+    build_geolocation_selection_report,
+    detect_coordinate_conflicts,
+    save_geolocation_artifacts,
+)
 from backend.app.engines.geolocation.pole_geolocation import estimate_pole_geolocation
 from backend.app.engines.input.folder_scanner import save_input_manifest, scan_input_folder
 from backend.app.engines.models.registry import ModelRegistry
 from backend.app.engines.telemetry.master_srt import generate_master_srt
 from backend.app.engines.telemetry.srt_parser import SrtEntry, SrtParseReport, parse_srt_file
 from backend.app.engines.telemetry.synchronizer import synchronize_session
-from backend.app.engines.tracking.asset_associator import associate_physical_assets
-from backend.app.engines.tracking.tracker import ByteTrackStyleTracker
+from backend.app.engines.tracking.asset_associator import (
+    associate_physical_assets,
+    build_physical_asset_grouping_report,
+    group_physical_pole_assets,
+    resolve_asset_grouping_config,
+    save_physical_asset_grouping_artifacts,
+)
+from backend.app.engines.tracking.tracker import (
+    ByteTrackStyleTracker,
+    build_tracking_quality_report,
+    save_tracking_quality_report,
+)
+from backend.app.engines.tracking.tracklet_associator import (
+    associate_tracklets,
+    build_tracklet_association_report,
+    resolve_tracklet_association_config,
+    save_tracklet_association_artifacts,
+)
+from backend.app.engines.tracking.full_view_selector import (
+    BoundedFrameCache,
+    build_full_view_selection_report,
+    resolve_full_view_selection_config,
+    save_full_view_selection_artifacts,
+)
+from backend.app.engines.tracking.top_view_selector import (
+    build_top_view_selection_report,
+    resolve_top_view_selection_config,
+    save_top_view_selection_artifacts,
+)
 from backend.app.engines.tracking.view_selector import (
     materialize_asset_views,
     select_best_classification_view,
+    select_best_classification_view_with_report,
     select_best_material_view,
     select_best_top_view,
+    select_best_top_view_with_report,
 )
 from backend.app.engines.video.annotated_video import (
     ProgressiveAnnotatedVideoWriter,
@@ -63,7 +123,9 @@ from backend.app.engines.video.annotated_video import (
 from backend.app.engines.video.frame_processor import (
     AdaptiveSamplingController,
     estimate_sampled_frames,
+    iter_selected_session_frames,
     iter_session_frames,
+    load_frame_mapping_records,
     resolve_session_source_fps,
 )
 from backend.app.engines.video.merger import merge_session_videos
@@ -134,6 +196,24 @@ def _resolve_effective_config(
             if cfg.get("adaptive_boost_fps") is not None
             else 5.0
         ),
+        "adaptive_recovery_enabled": cfg.get("adaptive_recovery_enabled"),
+        "adaptive_sampling_profile": cfg.get("adaptive_sampling_profile"),
+        "adaptive_primary_fps": cfg.get("adaptive_primary_fps"),
+        "adaptive_recovery_fps": (
+            float(cfg["adaptive_recovery_fps"])
+            if cfg.get("adaptive_recovery_fps") is not None
+            else (
+                float(cfg["adaptive_boost_fps"])
+                if cfg.get("adaptive_boost_fps") is not None
+                else None
+            )
+        ),
+        "adaptive_max_additional_budget_ratio": cfg.get("adaptive_max_additional_budget_ratio"),
+        "adaptive_max_recovery_window_seconds": cfg.get("adaptive_max_recovery_window_seconds"),
+        "adaptive_low_conf_threshold": cfg.get("adaptive_low_conf_threshold"),
+        "adaptive_empty_interval_seconds": cfg.get("adaptive_empty_interval_seconds"),
+        "adaptive_boundary_recovery_enabled": cfg.get("adaptive_boundary_recovery_enabled"),
+        "adaptive_max_inference_retries": cfg.get("adaptive_max_inference_retries"),
         "detection_runtime": str(
             cfg.get("detection_runtime") or settings.default_detection_runtime or "auto"
         ),
@@ -167,6 +247,31 @@ def _resolve_effective_config(
             if cfg.get("detection_image_size") is not None
             else settings.inference_resize_width
         ),
+        "detection_max_detections": (
+            int(cfg["detection_max_detections"])
+            if cfg.get("detection_max_detections") is not None
+            else settings.detection_max_detections
+        ),
+        "detection_batch_size": (
+            int(cfg["detection_batch_size"])
+            if cfg.get("detection_batch_size") is not None
+            else None
+        ),
+        "high_res_recovery_enabled": cfg.get("high_res_recovery_enabled"),
+        "secondary_high_res_imgsz": cfg.get("secondary_high_res_imgsz"),
+        "tiled_inference_enabled": cfg.get("tiled_inference_enabled"),
+        "tile_width": cfg.get("tile_width"),
+        "tile_height": cfg.get("tile_height"),
+        "tile_overlap_x": cfg.get("tile_overlap_x"),
+        "tile_overlap_y": cfg.get("tile_overlap_y"),
+        "secondary_max_frames": cfg.get("secondary_max_frames"),
+        "secondary_max_model_calls": cfg.get("secondary_max_model_calls"),
+        "secondary_max_tiles_per_frame": cfg.get("secondary_max_tiles_per_frame"),
+        "tile_confidence_threshold": cfg.get("tile_confidence_threshold"),
+        "secondary_exploration_budget_ratio": cfg.get("secondary_exploration_budget_ratio"),
+        "secondary_low_conf_threshold": cfg.get("secondary_low_conf_threshold"),
+        "secondary_small_bbox_area_ratio": cfg.get("secondary_small_bbox_area_ratio"),
+        "secondary_empty_interval_seconds": cfg.get("secondary_empty_interval_seconds"),
         "session_max_temporal_gap_seconds": float(
             cfg.get("session_max_temporal_gap_seconds")
             if cfg.get("session_max_temporal_gap_seconds") is not None
@@ -195,21 +300,95 @@ def _resolve_effective_config(
             if cfg.get("gps_cluster_radius_meters") is not None
             else settings.gps_cluster_radius_meters
         ),
+        "gps_jump_threshold_meters": float(
+            cfg.get("gps_jump_threshold_meters")
+            if cfg.get("gps_jump_threshold_meters") is not None
+            else settings.gps_jump_threshold_meters
+        ),
+        "gps_conflict_distance_meters": float(
+            cfg.get("gps_conflict_distance_meters")
+            if cfg.get("gps_conflict_distance_meters") is not None
+            else settings.gps_conflict_distance_meters
+        ),
         "top_view_min_suitability_score": float(
             cfg.get("top_view_min_suitability_score")
             if cfg.get("top_view_min_suitability_score") is not None
             else settings.top_view_min_suitability_score
         ),
+        "top_view_nadir_pitch_tolerance_deg": float(
+            cfg.get("top_view_nadir_pitch_tolerance_deg")
+            if cfg.get("top_view_nadir_pitch_tolerance_deg") is not None
+            else settings.top_view_nadir_pitch_tolerance_deg
+        ),
+        "top_view_max_alternatives": int(
+            cfg.get("top_view_max_alternatives")
+            if cfg.get("top_view_max_alternatives") is not None
+            else settings.top_view_max_alternatives
+        ),
+        "full_view_min_quality_score": float(
+            cfg.get("full_view_min_quality_score")
+            if cfg.get("full_view_min_quality_score") is not None
+            else settings.full_view_min_quality_score
+        ),
+        "full_view_max_alternatives": int(
+            cfg.get("full_view_max_alternatives")
+            if cfg.get("full_view_max_alternatives") is not None
+            else settings.full_view_max_alternatives
+        ),
+        "full_view_crop_padding": float(
+            cfg.get("full_view_crop_padding")
+            if cfg.get("full_view_crop_padding") is not None
+            else settings.full_view_crop_padding
+        ),
+        "image_enhancement_enabled": cfg.get("image_enhancement_enabled"),
+        "image_enhancement_profile": cfg.get("image_enhancement_profile"),
+        "classification_input_policy": cfg.get("classification_input_policy"),
+        "image_enhancement_max_operations": cfg.get("image_enhancement_max_operations"),
+        "image_enhancement_retain_artifacts": cfg.get("image_enhancement_retain_artifacts"),
         "tracker_max_age_frames": int(
             cfg.get("tracker_max_age_frames")
             if cfg.get("tracker_max_age_frames") is not None
             else settings.tracker_max_age_frames
+        ),
+        "tracker_max_age_seconds": float(
+            cfg.get("tracker_max_age_seconds")
+            if cfg.get("tracker_max_age_seconds") is not None
+            else settings.tracker_max_age_seconds
         ),
         "tracker_iou_threshold": float(
             cfg.get("tracker_iou_threshold")
             if cfg.get("tracker_iou_threshold") is not None
             else settings.tracker_iou_threshold
         ),
+        "tracker_high_conf_threshold": float(
+            cfg.get("tracker_high_conf_threshold")
+            if cfg.get("tracker_high_conf_threshold") is not None
+            else settings.tracker_high_conf_threshold
+        ),
+        "tracker_low_conf_threshold": float(
+            cfg.get("tracker_low_conf_threshold")
+            if cfg.get("tracker_low_conf_threshold") is not None
+            else settings.tracker_low_conf_threshold
+        ),
+        "tracker_candidate_min_confidence": (
+            float(cfg["tracker_candidate_min_confidence"])
+            if cfg.get("tracker_candidate_min_confidence") is not None
+            else settings.tracker_candidate_min_confidence
+        ),
+        "tracklet_association_enabled": cfg.get("tracklet_association_enabled"),
+        "tracklet_cross_clip_enabled": cfg.get("tracklet_cross_clip_enabled"),
+        "tracklet_within_clip_max_gap_seconds": cfg.get("tracklet_within_clip_max_gap_seconds"),
+        "tracklet_cross_clip_max_gap_seconds": cfg.get("tracklet_cross_clip_max_gap_seconds"),
+        "tracklet_min_evidence_factors": cfg.get("tracklet_min_evidence_factors"),
+        "tracklet_auto_accept_threshold": cfg.get("tracklet_auto_accept_threshold"),
+        "tracklet_ambiguity_margin": cfg.get("tracklet_ambiguity_margin"),
+        "tracklet_use_appearance_descriptor": cfg.get("tracklet_use_appearance_descriptor"),
+        "conflict_safe_asset_grouping_enabled": cfg.get("conflict_safe_asset_grouping_enabled"),
+        "asset_grouping_auto_merge_enabled": cfg.get("asset_grouping_auto_merge_enabled"),
+        "asset_grouping_min_meaningful_evidence": cfg.get("asset_grouping_min_meaningful_evidence"),
+        "asset_grouping_auto_merge_threshold": cfg.get("asset_grouping_auto_merge_threshold"),
+        "asset_grouping_ambiguity_margin": cfg.get("asset_grouping_ambiguity_margin"),
+        "asset_grouping_retain_unconfirmed": cfg.get("asset_grouping_retain_unconfirmed"),
         "enable_optional_attributes": bool(
             cfg.get("enable_optional_attributes")
             if cfg.get("enable_optional_attributes") is not None
@@ -389,6 +568,7 @@ class PipelineOrchestrator:
             "export_completeness": None,
             "material_classification_status": None,
             "annotated_video_meta": None,
+            "detection_coverage_report": None,
             "exports": {},
         }
 
@@ -1064,7 +1244,7 @@ class PipelineOrchestrator:
 
             sampling_mode = str(eff_cfg.get("sampling_mode") or "legacy_interval")
             target_sampling_fps = eff_cfg.get("target_sampling_fps")
-            est_info = estimate_sampled_frames(
+            est_info_pre = estimate_sampled_frames(
                 sessions_list,
                 sync_reports=state.get("sync_reports"),
                 target_sampling_fps=target_sampling_fps,
@@ -1073,8 +1253,44 @@ class PipelineOrchestrator:
                 max_duration_seconds=eff_cfg.get("max_duration_seconds"),
                 max_frames=eff_cfg.get("max_frames"),
             )
+            source_video_fps = float(est_info_pre["source_video_fps"])
+            adaptive_cfg = resolve_adaptive_recovery_config(
+                enabled=eff_cfg.get("adaptive_recovery_enabled"),
+                sampling_mode=sampling_mode,
+                profile=eff_cfg.get("adaptive_sampling_profile"),
+                primary_fps=(
+                    float(eff_cfg["adaptive_primary_fps"])
+                    if eff_cfg.get("adaptive_primary_fps") is not None
+                    else (float(target_sampling_fps) if target_sampling_fps else None)
+                ),
+                recovery_fps=eff_cfg.get("adaptive_recovery_fps"),
+                max_additional_budget_ratio=eff_cfg.get("adaptive_max_additional_budget_ratio"),
+                max_recovery_window_seconds=eff_cfg.get("adaptive_max_recovery_window_seconds"),
+                low_conf_threshold=eff_cfg.get("adaptive_low_conf_threshold"),
+                empty_interval_seconds=eff_cfg.get("adaptive_empty_interval_seconds"),
+                boundary_recovery=eff_cfg.get("adaptive_boundary_recovery_enabled"),
+                max_retries=eff_cfg.get("adaptive_max_inference_retries"),
+                source_fps=source_video_fps,
+            )
+            recovery_enabled = bool(adaptive_cfg["enabled"])
+            primary_sampling_mode = "fixed_fps" if (recovery_enabled and sampling_mode == "adaptive_fps") else sampling_mode
+            primary_target_fps = (
+                float(adaptive_cfg["primary_fps"])
+                if recovery_enabled and primary_sampling_mode in {"fixed_fps", "adaptive_fps"}
+                else target_sampling_fps
+            )
+            eff_cfg["adaptive_recovery_config"] = adaptive_cfg
+
+            est_info = estimate_sampled_frames(
+                sessions_list,
+                sync_reports=state.get("sync_reports"),
+                target_sampling_fps=primary_target_fps,
+                sampling_mode=primary_sampling_mode,
+                sample_interval=eff_interval,
+                max_duration_seconds=eff_cfg.get("max_duration_seconds"),
+                max_frames=eff_cfg.get("max_frames"),
+            )
             total_expected_all = max(1, int(est_info["estimated_sampled_frames"]))
-            source_video_fps = float(est_info["source_video_fps"])
             eff_cfg["source_video_fps"] = source_video_fps
             eff_cfg["estimated_sampled_frames"] = total_expected_all
             with profiler.measure("database_operations_s"):
@@ -1101,28 +1317,105 @@ class PipelineOrchestrator:
                 detector_adapter.spec.input_width, detector_adapter.spec.input_height
             )
             eff_cfg["resolved_detection_image_size"] = eff_imgsz
-            detector_engine = PoleDetectorEngine(
+            det_cfg_val = validate_detection_configuration(
                 detector_adapter,
                 conf_threshold=eff_cfg["detection_confidence_threshold"],
                 imgsz=eff_imgsz,
+                max_det=eff_cfg.get("detection_max_detections"),
+                batch_size=eff_cfg.get("detection_batch_size"),
+                sampling_mode=sampling_mode,
+                target_sampling_fps=target_sampling_fps,
+            )
+            eff_cfg["effective_detection_config"] = det_cfg_val["effective_config"]
+            eff_cfg["unsupported_detection_options"] = det_cfg_val["unsupported_options"]
+
+            first_clip_meta = ((sessions_list[0].get("clips") or [{}])[0]) if sessions_list else {}
+            first_res_str = str(first_clip_meta.get("resolution") or "1920x1080")
+            try:
+                src_w_meta, src_h_meta = [int(v) for v in first_res_str.lower().split("x", 1)]
+            except Exception:
+                src_w_meta, src_h_meta = 1920, 1080
+
+            secondary_cfg = resolve_secondary_inference_config(
+                detector_capabilities=det_cfg_val["capabilities"],
+                source_width=src_w_meta,
+                source_height=src_h_meta,
+                primary_imgsz=int(eff_imgsz),
+                high_res_recovery_enabled=eff_cfg.get("high_res_recovery_enabled"),
+                secondary_high_res_imgsz=eff_cfg.get("secondary_high_res_imgsz"),
+                tiled_inference_enabled=eff_cfg.get("tiled_inference_enabled"),
+                tile_width=eff_cfg.get("tile_width"),
+                tile_height=eff_cfg.get("tile_height"),
+                tile_overlap_x=eff_cfg.get("tile_overlap_x"),
+                tile_overlap_y=eff_cfg.get("tile_overlap_y"),
+                secondary_max_frames=eff_cfg.get("secondary_max_frames"),
+                secondary_max_model_calls=eff_cfg.get("secondary_max_model_calls"),
+                secondary_max_tiles_per_frame=eff_cfg.get("secondary_max_tiles_per_frame"),
+                tile_confidence_threshold=eff_cfg.get("tile_confidence_threshold"),
+                exploration_budget_ratio=eff_cfg.get("secondary_exploration_budget_ratio"),
+                low_conf_threshold=eff_cfg.get("secondary_low_conf_threshold"),
+                small_bbox_area_ratio=eff_cfg.get("secondary_small_bbox_area_ratio"),
+                empty_interval_seconds=eff_cfg.get("secondary_empty_interval_seconds"),
+            )
+            secondary_enabled = bool(secondary_cfg["enabled"])
+            multi_pass_enabled = recovery_enabled or secondary_enabled
+            eff_cfg["secondary_inference_config"] = secondary_cfg
+            eff_cfg["unsupported_detection_options"] = list(det_cfg_val["unsupported_options"]) + list(
+                secondary_cfg.get("unsupported_options") or []
+            )
+            with profiler.measure("database_operations_s"):
+                job.config_json = json.dumps(eff_cfg, ensure_ascii=False)
+                self.db.commit()
+
+            det_stage_warnings: list[str] = (
+                list(det_cfg_val["warnings"])
+                + list(adaptive_cfg.get("warnings") or [])
+                + list(secondary_cfg.get("warnings") or [])
+            )
+            for cw in det_stage_warnings:
+                quality_issues.append(
+                    {
+                        "category": "detection_config",
+                        "severity": "warning",
+                        "source": detector_adapter.spec.name,
+                        "message": cw,
+                    }
+                )
+
+            det_engine_conf_floor = (
+                min(eff_cfg["detection_confidence_threshold"], eff_cfg["tracker_candidate_min_confidence"])
+                if eff_cfg.get("tracker_candidate_min_confidence") is not None
+                else eff_cfg["detection_confidence_threshold"]
+            )
+            detector_engine = PoleDetectorEngine(
+                detector_adapter,
+                conf_threshold=det_engine_conf_floor,
+                imgsz=eff_imgsz,
                 crop_padding=eff_cfg["crop_padding"],
+                max_det=eff_cfg.get("detection_max_detections"),
+                batch_size=eff_cfg.get("detection_batch_size"),
             )
             live_inference_store.start_session(
                 run.id,
                 job.id,
                 device=detector_adapter.resolved_device,
-                status_message="Detection model loaded; starting video frame sampling...",
+                status_message=(
+                    "Detection model loaded; starting multi-pass detection (adaptive/secondary recovery enabled)..."
+                    if multi_pass_enabled
+                    else "Detection model loaded; starting video frame sampling..."
+                ),
                 total_sampled_frames=total_expected_all,
                 source_video_fps=source_video_fps,
-                target_sampling_fps=target_sampling_fps,
+                target_sampling_fps=primary_target_fps,
                 sampling_mode=sampling_mode,
                 detection_runtime=active_rt,
                 detection_image_size=eff_imgsz,
             )
 
-            # Prepare progressive annotated inference video writer
+            # Prepare progressive annotated inference video writer only for single-pass mode
+            # (When adaptive or secondary recovery is enabled, finalized video is reconstructed after reconciliation + chronological tracking.)
             video_writer: ProgressiveAnnotatedVideoWriter | None = None
-            if shutil.which(settings.ffmpeg_path) is not None and sessions_list:
+            if not multi_pass_enabled and shutil.which(settings.ffmpeg_path) is not None and sessions_list:
                 first_clip = (sessions_list[0].get("clips") or [{}])[0]
                 res_str = str(first_clip.get("resolution") or "1920x1080")
                 try:
@@ -1167,22 +1460,54 @@ class PipelineOrchestrator:
                 )
 
             all_tracks: dict[str, list[Any]] = {}
+            all_session_track_diags: list[dict[str, Any]] = []
+            all_detection_dicts: list[dict[str, Any]] = []
+            all_sampled_frames: list[dict[str, Any]] = []
+            all_rejected_candidates: list[dict[str, Any]] = []
             total_detections = 0
             total_frames_processed = 0
+            total_frames_failed = 0
             selected_crops = 0
+            total_inference_s = 0.0
+            primary_inference_s = 0.0
+            recovery_inference_s = 0.0
+            recovery_wall_s = 0.0
+            secondary_inference_s = 0.0
+            secondary_wall_s = 0.0
+            standard_inference_calls = 0
+            rec_agg = {
+                "primary_sampled_frames": 0,
+                "recovery_candidate_frames": 0,
+                "additional_processed_frames": 0,
+                "recovery_trigger_distribution": {},
+                "recovery_budget_limit": 0,
+                "additional_detections_discovered": 0,
+                "recovery_frames_with_detections": 0,
+                "recovery_frames_without_detections": 0,
+                "previously_processed_frames_skipped": 0,
+                "failed_and_retried_frames": 0,
+            }
+            sec_agg: dict[str, Any] = {
+                "high_res_inference_calls": 0,
+                "tiled_inference_calls": 0,
+                "selected_secondary_frames": 0,
+                "tiles_generated": 0,
+                "tiles_processed": 0,
+                "additional_raw_detections": 0,
+                "suppressed_duplicate_predictions": 0,
+                "ambiguous_candidate_count": 0,
+                "tile_boundary_truncation_count": 0,
+                "frame_budget_limit": int(secondary_cfg.get("secondary_max_frames") or 0),
+                "model_call_budget_limit": int(secondary_cfg.get("secondary_max_model_calls") or 0),
+                "exploration_frames_selected": 0,
+                "trigger_distribution": {},
+            }
             t_det_start = time.monotonic()
 
             # For Ultralytics adapters pass untouched decoded frame so Ultralytics handles imgsz
             # while preserving 1:1 original-resolution crops; resize_width only for custom backends.
             frame_resize = None if det_arch in {"rtdetr", "yolo"} else eff_cfg["detection_image_size"]
-            adaptive_ctrl = (
-                AdaptiveSamplingController(
-                    base_fps=float(target_sampling_fps or 1.0),
-                    boost_fps=float(eff_cfg.get("adaptive_boost_fps") or 5.0),
-                )
-                if sampling_mode == "adaptive_fps"
-                else None
-            )
+            adaptive_ctrl = None
 
             try:
                 for sess in sessions_list:
@@ -1190,8 +1515,13 @@ class PipelineOrchestrator:
                     m_rep = state["merge_reports"][sid]
                     sync_rep = state["sync_reports"][sid]
                     tracker = ByteTrackStyleTracker(
+                        session_id=sid,
                         iou_threshold=eff_cfg["tracker_iou_threshold"],
                         max_age_frames=eff_cfg["tracker_max_age_frames"],
+                        max_age_seconds=eff_cfg.get("tracker_max_age_seconds"),
+                        high_conf_threshold=eff_cfg.get("tracker_high_conf_threshold"),
+                        low_conf_threshold=eff_cfg.get("tracker_low_conf_threshold"),
+                        candidate_min_confidence=eff_cfg.get("tracker_candidate_min_confidence"),
                         sample_interval=eff_interval,
                     )
                     det_path = detections_dir / f"{sid}_detections.jsonl"
@@ -1199,10 +1529,218 @@ class PipelineOrchestrator:
                     crops_dir = detections_dir / f"{sid}_crops"
                     ev_dir = detections_dir / f"{sid}_evidence"
 
-                    with (
-                        det_path.open("w", encoding="utf-8") as det_out,
-                        sampled_path.open("w", encoding="utf-8") as sampled_out,
-                    ):
+                    if not multi_pass_enabled:
+                        with (
+                            det_path.open("w", encoding="utf-8") as det_out,
+                            sampled_path.open("w", encoding="utf-8") as sampled_out,
+                        ):
+                            for frame in iter_session_frames(
+                                sess,
+                                m_rep,
+                                sync_rep["frame_mapping_path"],
+                                sample_interval=eff_interval,
+                                resize_width=frame_resize,
+                                cancel_check=lambda: repo.is_job_cancel_requested(self.db, job.id),
+                                max_duration_seconds=eff_cfg.get("max_duration_seconds"),
+                                max_frames=eff_cfg.get("max_frames"),
+                                target_sampling_fps=primary_target_fps,
+                                sampling_mode=primary_sampling_mode,
+                                adaptive_controller=adaptive_ctrl,
+                                profiler=profiler,
+                            ):
+                                total_frames_processed += 1
+                                standard_inference_calls += 1
+                                orig_bgr = frame.original_bgr if frame.original_bgr is not None else frame.image_bgr
+                                frame_status = "processed"
+                                frame_error: str | None = None
+                                try:
+                                    dets = detector_engine.detect_frame(
+                                        image_bgr=frame.image_bgr,
+                                        global_frame_index=frame.global_frame_index,
+                                        source_frame_index=frame.source_frame_index,
+                                        timestamp_ms=frame.global_pts_ms,
+                                        playback_timestamp=frame.global_playback_timestamp,
+                                        source_video=frame.source_video,
+                                        source_clip_index=frame.source_clip_index,
+                                        original_width=frame.original_width,
+                                        original_height=frame.original_height,
+                                        scale_x=frame.scale_x,
+                                        scale_y=frame.scale_y,
+                                        crops_dir=crops_dir,
+                                        evidence_dir=ev_dir if settings.save_evidence_frames else None,
+                                        original_image_bgr=orig_bgr,
+                                        source_playback_timestamp=frame.telemetry.get("source_playback_timestamp"),
+                                        master_playback_timestamp=frame.global_playback_timestamp,
+                                        synchronization_status=frame.telemetry.get("telemetry_match_status"),
+                                    )
+                                except Exception as frame_exc:
+                                    logger.warning(
+                                        "Detection failed on global_frame_index=%d: %s",
+                                        frame.global_frame_index,
+                                        frame_exc,
+                                    )
+                                    dets = []
+                                    frame_status = "failed"
+                                    frame_error = str(frame_exc)
+                                    total_frames_failed += 1
+                                    quality_issues.append(
+                                        {
+                                            "category": "detection_frame_error",
+                                            "severity": "warning",
+                                            "source": f"frame_{frame.global_frame_index}",
+                                            "message": f"Detection failed on frame {frame.global_frame_index}: {frame_exc}",
+                                        }
+                                    )
+
+                                ft = detector_engine.last_frame_timings
+                                f_inf_s = float(ft.get("preprocess_s", 0.0)) + float(ft.get("inference_s", 0.0)) + float(ft.get("postprocess_s", 0.0))
+                                total_inference_s += f_inf_s
+                                primary_inference_s += f_inf_s
+                                all_rejected_candidates.extend(detector_engine.last_rejected_candidates)
+                                profiler.record("model_preprocessing_s", ft["preprocess_s"])
+                                profiler.record("model_forward_inference_s", ft["inference_s"])
+                                profiler.record("detection_postprocessing_s", ft["postprocess_s"])
+                                profiler.record("crop_generation_s", ft["crop_gen_s"])
+                                profiler.record("crop_saving_s", ft["crop_save_s"])
+
+                                total_detections += len(dets)
+                                selected_crops += sum(1 for d in dets if d.crop_path)
+
+                                with profiler.measure("tracking_s"):
+                                    assigned = tracker.update(
+                                        frame.global_frame_index,
+                                        dets,
+                                        telemetry=frame.telemetry,
+                                        frame_timestamp_ms=frame.global_pts_ms,
+                                    )
+
+                                frame_recs: list[dict[str, Any]] = []
+                                for tid, d in assigned:
+                                    rec = d.to_dict()
+                                    rec["track_id"] = tid
+                                    det_out.write(json.dumps(rec) + "\n")
+                                    frame_recs.append(rec)
+                                    all_detection_dicts.append(rec)
+
+                                sampled_entry = {
+                                    "global_frame_index": frame.global_frame_index,
+                                    "source_frame_index": frame.source_frame_index,
+                                    "source_clip_index": frame.source_clip_index,
+                                    "timestamp_ms": frame.global_pts_ms,
+                                    "playback_timestamp": frame.global_playback_timestamp,
+                                    "detections_count": len(frame_recs),
+                                    "status": frame_status,
+                                    "error": frame_error,
+                                    "inference_pass": "primary",
+                                }
+                                all_sampled_frames.append(sampled_entry)
+                                sampled_out.write(json.dumps(sampled_entry) + "\n")
+
+                                if video_writer is not None:
+                                    try:
+                                        with profiler.measure("annotated_video_generation_s"):
+                                            video_writer.write_frame(
+                                                frame_bgr=orig_bgr,
+                                                detections=frame_recs,
+                                                global_frame_index=frame.global_frame_index,
+                                                source_frame_index=frame.source_frame_index,
+                                                source_clip_index=frame.source_clip_index,
+                                                playback_timestamp=frame.global_playback_timestamp,
+                                                pts_ms=frame.global_pts_ms,
+                                                active_tracks_count=tracker.active_track_count,
+                                            )
+                                    except Exception as vid_exc:
+                                        logger.warning("Annotated video frame write error: %s", vid_exc)
+
+                                elapsed_det = max(1e-3, time.monotonic() - t_det_start)
+                                det_fps = total_frames_processed / elapsed_det
+                                eta_s = (
+                                    (total_expected_all - total_frames_processed) / det_fps
+                                    if total_frames_processed >= 2 and total_expected_all > total_frames_processed and det_fps > 0
+                                    else None
+                                )
+                                stage_pct = min(
+                                    99.0, round((total_frames_processed / max(1, total_expected_all)) * 100.0, 1)
+                                )
+                                seg_cnt = len(video_writer.finalized_segments) if video_writer is not None else 0
+
+                                with profiler.measure("live_preview_encoding_s"):
+                                    live_inference_store.publish_frame(
+                                        survey_run_id=run.id,
+                                        job_id=job.id,
+                                        frame_bgr_orig=orig_bgr,
+                                        source_video=frame.source_video,
+                                        frame_index=frame.global_frame_index,
+                                        playback_timestamp=frame.global_playback_timestamp,
+                                        frames_processed=total_frames_processed,
+                                        processing_fps=det_fps,
+                                        total_detections=total_detections,
+                                        active_tracks=tracker.active_track_count,
+                                        estimated_assets=tracker.active_track_count,
+                                        selected_crops=selected_crops,
+                                        progress_percent=stage_pct,
+                                        detections=frame_recs,
+                                        reports_dir=reports_dir,
+                                        min_interval_ms=eff_cfg["live_preview_interval_ms"],
+                                        force_encode=(total_frames_processed == 1),
+                                        source_frame_index=frame.source_frame_index,
+                                        total_sampled_frames=total_expected_all,
+                                        elapsed_seconds=elapsed_det,
+                                        eta_seconds=eta_s,
+                                        annotated_segments_count=seg_cnt,
+                                        partial_video_available=(seg_cnt > 0),
+                                    )
+                                profiler.sample_memory()
+
+                                if total_frames_processed % 5 == 0:
+                                    with profiler.measure("database_operations_s"):
+                                        repo.update_stage_result(
+                                            self.db,
+                                            job.id,
+                                            stage_name,
+                                            status="running",
+                                            progress_percent=stage_pct,
+                                            stats={
+                                                "frames_processed": total_frames_processed,
+                                                "total_detections": total_detections,
+                                                "processing_fps": round(det_fps, 3),
+                                                "elapsed_seconds": round(elapsed_det, 1),
+                                                "eta_seconds": round(eta_s, 1) if eta_s is not None else None,
+                                                "annotated_segments": seg_cnt,
+                                            },
+                                        )
+                    else:
+                        # Multi-pass detection flow (adaptive recovery and/or selective high-res/tiled inference):
+                        # Pass 1: Primary sampling across session (without finalizing tracking or annotated video yet)
+                        sess_primary_sampled: list[dict[str, Any]] = []
+                        sess_primary_dets: list[dict[str, Any]] = []
+                        sess_dets_by_frame: dict[int, list[PoleDetectionRecord]] = {}
+                        sess_raw_candidates_by_frame: dict[int, list[dict[str, Any]]] = {}
+                        sess_sampled_by_frame: dict[int, dict[str, Any]] = {}
+                        sess_telemetry_by_frame: dict[int, dict[str, Any]] = {}
+
+                        def _record_to_raw_cand(rec_obj: PoleDetectionRecord, frame_gidx: int, pass_tag: str) -> dict[str, Any]:
+                            return {
+                                "raw_id": f"{pass_tag}_{rec_obj.detection_id}",
+                                "bounding_box": list(rec_obj.bounding_box),
+                                "confidence": float(rec_obj.detection_confidence),
+                                "class_name": rec_obj.detected_class,
+                                "image_width": rec_obj.image_width,
+                                "image_height": rec_obj.image_height,
+                                "source_pass_type": "standard_full_frame",
+                                "detection_method": rec_obj.detection_method,
+                                "effective_inference_resolution": rec_obj.effective_inference_resolution,
+                                "inference_pass": rec_obj.inference_pass,
+                                "inference_call_id": f"std_{pass_tag}_{frame_gidx}",
+                                "tile_id": None,
+                                "tile_bounds": None,
+                                "truncated_at_tile_edge": False,
+                                "truncated_edges": [],
+                                "inference_duration_ms": rec_obj.inference_duration_ms,
+                                "recovery_trigger_reason": rec_obj.recovery_trigger_reason,
+                                "recovery_window_id": rec_obj.recovery_window_id,
+                            }
+
                         for frame in iter_session_frames(
                             sess,
                             m_rep,
@@ -1212,30 +1750,48 @@ class PipelineOrchestrator:
                             cancel_check=lambda: repo.is_job_cancel_requested(self.db, job.id),
                             max_duration_seconds=eff_cfg.get("max_duration_seconds"),
                             max_frames=eff_cfg.get("max_frames"),
-                            target_sampling_fps=target_sampling_fps,
-                            sampling_mode=sampling_mode,
-                            adaptive_controller=adaptive_ctrl,
+                            target_sampling_fps=primary_target_fps,
+                            sampling_mode=primary_sampling_mode,
                             profiler=profiler,
                         ):
                             total_frames_processed += 1
+                            standard_inference_calls += 1
                             orig_bgr = frame.original_bgr if frame.original_bgr is not None else frame.image_bgr
-                            dets = detector_engine.detect_frame(
-                                image_bgr=frame.image_bgr,
-                                global_frame_index=frame.global_frame_index,
-                                source_frame_index=frame.source_frame_index,
-                                timestamp_ms=frame.global_pts_ms,
-                                playback_timestamp=frame.global_playback_timestamp,
-                                source_video=frame.source_video,
-                                source_clip_index=frame.source_clip_index,
-                                original_width=frame.original_width,
-                                original_height=frame.original_height,
-                                scale_x=frame.scale_x,
-                                scale_y=frame.scale_y,
-                                crops_dir=crops_dir,
-                                evidence_dir=ev_dir if settings.save_evidence_frames else None,
-                                original_image_bgr=orig_bgr,
-                            )
+                            frame_status = "processed"
+                            frame_error = None
+                            try:
+                                dets = detector_engine.detect_frame(
+                                    image_bgr=frame.image_bgr,
+                                    global_frame_index=frame.global_frame_index,
+                                    source_frame_index=frame.source_frame_index,
+                                    timestamp_ms=frame.global_pts_ms,
+                                    playback_timestamp=frame.global_playback_timestamp,
+                                    source_video=frame.source_video,
+                                    source_clip_index=frame.source_clip_index,
+                                    original_width=frame.original_width,
+                                    original_height=frame.original_height,
+                                    scale_x=frame.scale_x,
+                                    scale_y=frame.scale_y,
+                                    crops_dir=crops_dir,
+                                    evidence_dir=ev_dir if settings.save_evidence_frames else None,
+                                    original_image_bgr=orig_bgr,
+                                    source_playback_timestamp=frame.telemetry.get("source_playback_timestamp"),
+                                    master_playback_timestamp=frame.global_playback_timestamp,
+                                    synchronization_status=frame.telemetry.get("telemetry_match_status"),
+                                    inference_pass="primary",
+                                )
+                            except Exception as frame_exc:
+                                logger.warning("Primary detection failed on frame %d: %s", frame.global_frame_index, frame_exc)
+                                dets = []
+                                frame_status = "failed"
+                                frame_error = str(frame_exc)
+                                total_frames_failed += 1
+
                             ft = detector_engine.last_frame_timings
+                            f_inf_s = float(ft.get("preprocess_s", 0.0)) + float(ft.get("inference_s", 0.0)) + float(ft.get("postprocess_s", 0.0))
+                            total_inference_s += f_inf_s
+                            primary_inference_s += f_inf_s
+                            all_rejected_candidates.extend(detector_engine.last_rejected_candidates)
                             profiler.record("model_preprocessing_s", ft["preprocess_s"])
                             profiler.record("model_forward_inference_s", ft["inference_s"])
                             profiler.record("detection_postprocessing_s", ft["postprocess_s"])
@@ -1244,110 +1800,471 @@ class PipelineOrchestrator:
 
                             total_detections += len(dets)
                             selected_crops += sum(1 for d in dets if d.crop_path)
-                            if adaptive_ctrl is not None:
-                                adaptive_ctrl.observe(frame.global_pts_ms, len(dets))
+                            gidx = frame.global_frame_index
+                            sess_dets_by_frame[gidx] = dets
+                            sess_raw_candidates_by_frame[gidx] = [
+                                _record_to_raw_cand(d, gidx, "primary") for d in dets
+                            ]
+                            sess_telemetry_by_frame[gidx] = frame.telemetry
+                            det_dicts_f = [d.to_dict() for d in dets]
+                            sess_primary_dets.extend(det_dicts_f)
 
-                            with profiler.measure("tracking_s"):
-                                assigned = tracker.update(
-                                    frame.global_frame_index,
-                                    dets,
-                                    telemetry=frame.telemetry,
-                                )
-
-                            frame_recs: list[dict[str, Any]] = []
-                            for tid, d in assigned:
-                                rec = d.to_dict()
-                                rec["track_id"] = tid
-                                det_out.write(json.dumps(rec) + "\n")
-                                frame_recs.append(rec)
-
-                            sampled_out.write(
-                                json.dumps(
-                                    {
-                                        "global_frame_index": frame.global_frame_index,
-                                        "source_frame_index": frame.source_frame_index,
-                                        "source_clip_index": frame.source_clip_index,
-                                        "timestamp_ms": frame.global_pts_ms,
-                                        "playback_timestamp": frame.global_playback_timestamp,
-                                        "detections_count": len(frame_recs),
-                                    }
-                                )
-                                + "\n"
-                            )
-
-                            if video_writer is not None:
-                                try:
-                                    with profiler.measure("annotated_video_generation_s"):
-                                        video_writer.write_frame(
-                                            frame_bgr=orig_bgr,
-                                            detections=frame_recs,
-                                            global_frame_index=frame.global_frame_index,
-                                            source_frame_index=frame.source_frame_index,
-                                            source_clip_index=frame.source_clip_index,
-                                            playback_timestamp=frame.global_playback_timestamp,
-                                            pts_ms=frame.global_pts_ms,
-                                            active_tracks_count=tracker.active_track_count,
-                                        )
-                                except Exception as vid_exc:
-                                    logger.warning("Annotated video frame write error: %s", vid_exc)
+                            s_entry = {
+                                "global_frame_index": gidx,
+                                "source_frame_index": frame.source_frame_index,
+                                "source_clip_index": frame.source_clip_index,
+                                "timestamp_ms": frame.global_pts_ms,
+                                "playback_timestamp": frame.global_playback_timestamp,
+                                "detections_count": len(dets),
+                                "status": frame_status,
+                                "error": frame_error,
+                                "inference_pass": "primary",
+                            }
+                            sess_primary_sampled.append(s_entry)
+                            sess_sampled_by_frame[gidx] = s_entry
 
                             elapsed_det = max(1e-3, time.monotonic() - t_det_start)
                             det_fps = total_frames_processed / elapsed_det
-                            eta_s = (
-                                (total_expected_all - total_frames_processed) / det_fps
-                                if total_frames_processed >= 2 and total_expected_all > total_frames_processed and det_fps > 0
-                                else None
-                            )
-                            stage_pct = min(
-                                99.0, round((total_frames_processed / max(1, total_expected_all)) * 100.0, 1)
-                            )
-                            seg_cnt = len(video_writer.finalized_segments) if video_writer is not None else 0
-
+                            stage_pct = min(80.0, round((total_frames_processed / max(1, total_expected_all)) * 80.0, 1))
                             with profiler.measure("live_preview_encoding_s"):
                                 live_inference_store.publish_frame(
                                     survey_run_id=run.id,
                                     job_id=job.id,
                                     frame_bgr_orig=orig_bgr,
                                     source_video=frame.source_video,
-                                    frame_index=frame.global_frame_index,
+                                    frame_index=gidx,
                                     playback_timestamp=frame.global_playback_timestamp,
                                     frames_processed=total_frames_processed,
                                     processing_fps=det_fps,
                                     total_detections=total_detections,
-                                    active_tracks=tracker.active_track_count,
-                                    estimated_assets=tracker.active_track_count,
+                                    active_tracks=0,
+                                    estimated_assets=0,
                                     selected_crops=selected_crops,
                                     progress_percent=stage_pct,
-                                    detections=frame_recs,
+                                    detections=det_dicts_f,
                                     reports_dir=reports_dir,
                                     min_interval_ms=eff_cfg["live_preview_interval_ms"],
                                     force_encode=(total_frames_processed == 1),
                                     source_frame_index=frame.source_frame_index,
                                     total_sampled_frames=total_expected_all,
                                     elapsed_seconds=elapsed_det,
-                                    eta_seconds=eta_s,
-                                    annotated_segments_count=seg_cnt,
-                                    partial_video_available=(seg_cnt > 0),
+                                    eta_seconds=None,
+                                    annotated_segments_count=0,
+                                    partial_video_available=False,
                                 )
                             profiler.sample_memory()
 
-                            if total_frames_processed % 5 == 0:
-                                with profiler.measure("database_operations_s"):
-                                    repo.update_stage_result(
-                                        self.db,
-                                        job.id,
-                                        stage_name,
-                                        status="running",
-                                        progress_percent=stage_pct,
-                                        stats={
-                                            "frames_processed": total_frames_processed,
-                                            "total_detections": total_detections,
-                                            "processing_fps": round(det_fps, 3),
-                                            "elapsed_seconds": round(elapsed_det, 1),
-                                            "eta_seconds": round(eta_s, 1) if eta_s is not None else None,
-                                            "annotated_segments": seg_cnt,
-                                        },
+                        if repo.is_job_cancel_requested(self.db, job.id):
+                            raise PipelineCancelledError("Cancelled after primary detection pass.")
+
+                        # Pass 2: Deterministic adaptive recovery window selection and targeted inference (if enabled)
+                        fmap_records: list[dict[str, Any]] = []
+                        rec_targets: dict[int, dict[str, Any]] = {}
+                        if recovery_enabled:
+                            t_rec_start = time.monotonic()
+                            fmap_records = load_frame_mapping_records(sync_rep["frame_mapping_path"])
+                            rec_windows = detect_recovery_windows(
+                                session_id=sid,
+                                frame_mapping_records=fmap_records,
+                                primary_sampled_frames=sess_primary_sampled,
+                                primary_detections=sess_primary_dets,
+                                clip_offsets=m_rep.get("clip_offsets") or [],
+                                config=adaptive_cfg,
+                            )
+                            rec_plan = select_recovery_frames(
+                                session_id=sid,
+                                frame_mapping_records=fmap_records,
+                                primary_sampled_frames=sess_primary_sampled,
+                                recovery_windows=rec_windows,
+                                config=adaptive_cfg,
+                            )
+                            rec_targets = {item["global_frame_index"]: item for item in rec_plan["selected_frames"]}
+                            rec_diag = rec_plan["diagnostics"]
+
+                            rec_agg["primary_sampled_frames"] += rec_diag["primary_sampled_count"]
+                            rec_agg["recovery_candidate_frames"] += rec_diag["candidate_frames_considered"]
+                            rec_agg["recovery_budget_limit"] += rec_diag["budget_limit"]
+                            rec_agg["previously_processed_frames_skipped"] += rec_diag["previously_processed_skipped"]
+                            for tk, tv in rec_diag["trigger_distribution"].items():
+                                rec_agg["recovery_trigger_distribution"][tk] = rec_agg["recovery_trigger_distribution"].get(tk, 0) + tv
+
+                            max_retries = int(adaptive_cfg.get("max_retries", 1))
+                            if rec_targets:
+                                for frame in iter_selected_session_frames(
+                                    sess,
+                                    m_rep,
+                                    sync_rep["frame_mapping_path"],
+                                    target_global_indices=sorted(rec_targets.keys()),
+                                    resize_width=frame_resize,
+                                    cancel_check=lambda: repo.is_job_cancel_requested(self.db, job.id),
+                                    profiler=profiler,
+                                ):
+                                    gidx = frame.global_frame_index
+                                    meta_item = rec_targets[gidx]
+                                    is_retry = bool(meta_item.get("is_retry"))
+                                    pass_label = "retry" if is_retry else "recovery"
+                                    orig_bgr = frame.original_bgr if frame.original_bgr is not None else frame.image_bgr
+
+                                    attempts = 1 + (max_retries if is_retry else 0)
+                                    dets = []
+                                    frame_status = "processed"
+                                    frame_error = None
+                                    for _attempt in range(attempts):
+                                        standard_inference_calls += 1
+                                        try:
+                                            dets = detector_engine.detect_frame(
+                                                image_bgr=frame.image_bgr,
+                                                global_frame_index=gidx,
+                                                source_frame_index=frame.source_frame_index,
+                                                timestamp_ms=frame.global_pts_ms,
+                                                playback_timestamp=frame.global_playback_timestamp,
+                                                source_video=frame.source_video,
+                                                source_clip_index=frame.source_clip_index,
+                                                original_width=frame.original_width,
+                                                original_height=frame.original_height,
+                                                scale_x=frame.scale_x,
+                                                scale_y=frame.scale_y,
+                                                crops_dir=crops_dir,
+                                                evidence_dir=ev_dir if settings.save_evidence_frames else None,
+                                                original_image_bgr=orig_bgr,
+                                                source_playback_timestamp=frame.telemetry.get("source_playback_timestamp"),
+                                                master_playback_timestamp=frame.global_playback_timestamp,
+                                                synchronization_status=frame.telemetry.get("telemetry_match_status"),
+                                                inference_pass=pass_label,
+                                                recovery_trigger_reason=meta_item.get("primary_trigger_reason"),
+                                                recovery_window_id=meta_item.get("recovery_window_id"),
+                                            )
+                                            frame_status = "processed"
+                                            frame_error = None
+                                            break
+                                        except Exception as rec_exc:
+                                            frame_status = "failed"
+                                            frame_error = str(rec_exc)
+                                            dets = []
+
+                                    if is_retry:
+                                        rec_agg["failed_and_retried_frames"] += 1
+                                        if frame_status == "processed":
+                                            total_frames_failed = max(0, total_frames_failed - 1)
+                                    else:
+                                        total_frames_processed += 1
+                                        rec_agg["additional_processed_frames"] += 1
+                                        if frame_status == "failed":
+                                            total_frames_failed += 1
+
+                                    ft = detector_engine.last_frame_timings
+                                    f_inf_s = float(ft.get("preprocess_s", 0.0)) + float(ft.get("inference_s", 0.0)) + float(ft.get("postprocess_s", 0.0))
+                                    total_inference_s += f_inf_s
+                                    recovery_inference_s += f_inf_s
+                                    all_rejected_candidates.extend(detector_engine.last_rejected_candidates)
+                                    profiler.record("model_preprocessing_s", ft["preprocess_s"])
+                                    profiler.record("model_forward_inference_s", ft["inference_s"])
+                                    profiler.record("detection_postprocessing_s", ft["postprocess_s"])
+                                    profiler.record("crop_generation_s", ft["crop_gen_s"])
+                                    profiler.record("crop_saving_s", ft["crop_save_s"])
+
+                                    total_detections += len(dets)
+                                    selected_crops += sum(1 for d in dets if d.crop_path)
+                                    rec_agg["additional_detections_discovered"] += len(dets)
+                                    if len(dets) > 0:
+                                        rec_agg["recovery_frames_with_detections"] += 1
+                                    else:
+                                        rec_agg["recovery_frames_without_detections"] += 1
+
+                                    sess_dets_by_frame[gidx] = dets
+                                    sess_raw_candidates_by_frame[gidx] = [
+                                        _record_to_raw_cand(d, gidx, pass_label) for d in dets
+                                    ]
+                                    sess_telemetry_by_frame[gidx] = frame.telemetry
+                                    sess_sampled_by_frame[gidx] = {
+                                        "global_frame_index": gidx,
+                                        "source_frame_index": frame.source_frame_index,
+                                        "source_clip_index": frame.source_clip_index,
+                                        "timestamp_ms": frame.global_pts_ms,
+                                        "playback_timestamp": frame.global_playback_timestamp,
+                                        "detections_count": len(dets),
+                                        "status": frame_status,
+                                        "error": frame_error,
+                                        "inference_pass": pass_label,
+                                        "recovery_trigger_reason": meta_item.get("primary_trigger_reason"),
+                                        "recovery_window_id": meta_item.get("recovery_window_id"),
+                                    }
+
+                                    elapsed_det = max(1e-3, time.monotonic() - t_det_start)
+                                    det_fps = total_frames_processed / elapsed_det
+                                    with profiler.measure("live_preview_encoding_s"):
+                                        live_inference_store.publish_frame(
+                                            survey_run_id=run.id,
+                                            job_id=job.id,
+                                            frame_bgr_orig=orig_bgr,
+                                            source_video=frame.source_video,
+                                            frame_index=gidx,
+                                            playback_timestamp=frame.global_playback_timestamp,
+                                            frames_processed=total_frames_processed,
+                                            processing_fps=det_fps,
+                                            total_detections=total_detections,
+                                            active_tracks=0,
+                                            estimated_assets=0,
+                                            selected_crops=selected_crops,
+                                            progress_percent=85.0 if secondary_enabled else 90.0,
+                                            detections=[d.to_dict() for d in dets],
+                                            reports_dir=reports_dir,
+                                            min_interval_ms=eff_cfg["live_preview_interval_ms"],
+                                            source_frame_index=frame.source_frame_index,
+                                            total_sampled_frames=total_expected_all + len(rec_targets),
+                                            elapsed_seconds=elapsed_det,
+                                            eta_seconds=None,
+                                            annotated_segments_count=0,
+                                            partial_video_available=False,
+                                        )
+                                    profiler.sample_memory()
+
+                            recovery_wall_s += max(0.0, time.monotonic() - t_rec_start)
+
+                        # Pass 3 (Phase 3C): Selective high-resolution full-frame & tiled inference + same-frame reconciliation
+                        if secondary_enabled:
+                            t_sec_start = time.monotonic()
+                            if repo.is_job_cancel_requested(self.db, job.id):
+                                raise PipelineCancelledError("Cancelled before secondary high-res/tiled pass.")
+
+                            # Persist baseline pre-secondary detections for direct Phase 3A evaluator A/B comparison
+                            baseline_det_path = detections_dir / f"{sid}_baseline_detections.jsonl"
+                            with baseline_det_path.open("w", encoding="utf-8") as b_out:
+                                for b_gidx in sorted(sess_dets_by_frame.keys()):
+                                    for b_det in sess_dets_by_frame[b_gidx]:
+                                        b_out.write(json.dumps(b_det.to_dict()) + "\n")
+
+                            est_tile_grid = generate_tile_grid(
+                                frame_width=src_w_meta,
+                                frame_height=src_h_meta,
+                                tile_width=secondary_cfg["tile_width"],
+                                tile_height=secondary_cfg["tile_height"],
+                                overlap_x=secondary_cfg["tile_overlap_x"],
+                                overlap_y=secondary_cfg["tile_overlap_y"],
+                            )
+                            sess_sec_cfg = dict(secondary_cfg)
+                            sess_sec_cfg["secondary_max_frames"] = max(
+                                0, sec_agg["frame_budget_limit"] - sec_agg["selected_secondary_frames"]
+                            )
+                            sess_sec_cfg["secondary_max_model_calls"] = max(
+                                0,
+                                sec_agg["model_call_budget_limit"]
+                                - (sec_agg["high_res_inference_calls"] + sec_agg["tiled_inference_calls"]),
+                            )
+                            sec_plan = plan_secondary_inference_targets(
+                                sampled_frames=list(sess_sampled_by_frame.values()),
+                                raw_detections_by_frame=sess_raw_candidates_by_frame,
+                                config=sess_sec_cfg,
+                                tile_grid_size=len(est_tile_grid),
+                            )
+                            sec_targets = {item["global_frame_index"]: item for item in sec_plan["selected_targets"]}
+                            sec_diag = sec_plan["diagnostics"]
+                            sec_agg["exploration_frames_selected"] += int(sec_diag.get("exploration_selected_frames") or 0)
+                            for tk, tv in (sec_diag.get("trigger_distribution") or {}).items():
+                                sec_agg["trigger_distribution"][tk] = sec_agg["trigger_distribution"].get(tk, 0) + tv
+
+                            reconciliation_debug_rows: list[dict[str, Any]] = []
+                            sec_calls_used_sess = 0
+                            sec_calls_limit_sess = int(sec_diag.get("max_calls_budget") or 0)
+
+                            if sec_targets:
+                                for frame in iter_selected_session_frames(
+                                    sess,
+                                    m_rep,
+                                    sync_rep["frame_mapping_path"],
+                                    target_global_indices=sorted(sec_targets.keys()),
+                                    resize_width=None,  # Preserve untouched high-res original frame
+                                    cancel_check=lambda: repo.is_job_cancel_requested(self.db, job.id),
+                                    profiler=profiler,
+                                ):
+                                    if sec_calls_used_sess >= sec_calls_limit_sess:
+                                        break
+                                    gidx = frame.global_frame_index
+                                    orig_bgr = frame.original_bgr if frame.original_bgr is not None else frame.image_bgr
+                                    t_meta = sec_targets[gidx]
+                                    sec_agg["selected_secondary_frames"] += 1
+                                    frame_raw_cands = list(sess_raw_candidates_by_frame.get(gidx, []))
+                                    frame_model_calls = 0
+
+                                    # High-resolution full-frame call
+                                    if t_meta.get("run_high_res") and sec_calls_used_sess < sec_calls_limit_sess:
+                                        if repo.is_job_cancel_requested(self.db, job.id):
+                                            raise PipelineCancelledError("Cancelled before high-resolution frame call.")
+                                        hr_cands, hr_rej, hr_timings = detector_engine.detect_high_res_raw(
+                                            original_image_bgr=orig_bgr,
+                                            imgsz=secondary_cfg["secondary_high_res_imgsz"],
+                                            conf_threshold=eff_cfg["detection_confidence_threshold"],
+                                            call_id=f"hr_{gidx}",
+                                        )
+                                        sec_calls_used_sess += 1
+                                        frame_model_calls += 1
+                                        sec_agg["high_res_inference_calls"] += 1
+                                        sec_agg["additional_raw_detections"] += len(hr_cands)
+                                        all_rejected_candidates.extend(hr_rej)
+                                        frame_raw_cands.extend(hr_cands)
+
+                                        hr_inf_s = sum(hr_timings.values())
+                                        total_inference_s += hr_inf_s
+                                        secondary_inference_s += hr_inf_s
+                                        profiler.record("model_preprocessing_s", hr_timings["preprocess_s"])
+                                        profiler.record("model_forward_inference_s", hr_timings["inference_s"])
+                                        profiler.record("detection_postprocessing_s", hr_timings["postprocess_s"])
+
+                                    # SAHI-style overlapping tiled inference calls
+                                    max_tiles_allowed = int(t_meta.get("max_tiles_allowed") or 0)
+                                    if (
+                                        secondary_cfg.get("tiled_inference_enabled")
+                                        and max_tiles_allowed > 0
+                                        and sec_calls_used_sess < sec_calls_limit_sess
+                                    ):
+                                        tile_res = detector_engine.detect_tiled_raw(
+                                            original_image_bgr=orig_bgr,
+                                            tile_width=secondary_cfg["tile_width"],
+                                            tile_height=secondary_cfg["tile_height"],
+                                            overlap_x=secondary_cfg["tile_overlap_x"],
+                                            overlap_y=secondary_cfg["tile_overlap_y"],
+                                            tile_conf_threshold=secondary_cfg["tile_confidence_threshold"],
+                                            tile_imgsz=eff_imgsz,
+                                            max_tiles=max_tiles_allowed,
+                                            max_calls_remaining=sec_calls_limit_sess - sec_calls_used_sess,
+                                            priority_boxes=t_meta.get("priority_boxes"),
+                                            cancel_check=lambda: repo.is_job_cancel_requested(self.db, job.id),
+                                            call_prefix=f"tile_{gidx}",
+                                        )
+                                        if tile_res["cancelled"]:
+                                            raise PipelineCancelledError("Cancelled between tiled inference calls.")
+
+                                        t_proc = int(tile_res["tiles_processed"])
+                                        sec_calls_used_sess += t_proc
+                                        frame_model_calls += t_proc
+                                        sec_agg["tiled_inference_calls"] += t_proc
+                                        sec_agg["tiles_generated"] += int(tile_res["tiles_generated"])
+                                        sec_agg["tiles_processed"] += t_proc
+                                        sec_agg["additional_raw_detections"] += len(tile_res["candidates"])
+                                        all_rejected_candidates.extend(tile_res["rejected"])
+                                        frame_raw_cands.extend(tile_res["candidates"])
+
+                                        tt = tile_res["timings"]
+                                        t_inf_s = sum(tt.values())
+                                        total_inference_s += t_inf_s
+                                        secondary_inference_s += t_inf_s
+                                        profiler.record("model_preprocessing_s", tt["preprocess_s"])
+                                        profiler.record("model_forward_inference_s", tt["inference_s"])
+                                        profiler.record("detection_postprocessing_s", tt["postprocess_s"])
+
+                                    sess_raw_candidates_by_frame[gidx] = frame_raw_cands
+                                    rec_out = reconcile_same_frame_detections(frame_raw_cands)
+                                    r_diag = rec_out["diagnostics"]
+                                    sec_agg["suppressed_duplicate_predictions"] += r_diag["suppressed_duplicate_count"]
+                                    sec_agg["ambiguous_candidate_count"] += r_diag["ambiguous_candidate_count"]
+                                    sec_agg["tile_boundary_truncation_count"] += r_diag["tile_boundary_truncation_count"]
+
+                                    existing_s_entry = sess_sampled_by_frame[gidx]
+                                    old_crops = sum(1 for d in sess_dets_by_frame.get(gidx, []) if d.crop_path)
+                                    old_dets = len(sess_dets_by_frame.get(gidx, []))
+
+                                    consolidated_recs = detector_engine.materialize_reconciled_records(
+                                        original_image_bgr=orig_bgr,
+                                        consolidated_candidates=rec_out["consolidated_candidates"],
+                                        global_frame_index=gidx,
+                                        source_frame_index=frame.source_frame_index,
+                                        timestamp_ms=frame.global_pts_ms,
+                                        playback_timestamp=frame.global_playback_timestamp,
+                                        source_video=frame.source_video,
+                                        source_clip_index=frame.source_clip_index,
+                                        crops_dir=crops_dir,
+                                        evidence_dir=ev_dir if settings.save_evidence_frames else None,
+                                        source_playback_timestamp=frame.telemetry.get("source_playback_timestamp"),
+                                        master_playback_timestamp=frame.global_playback_timestamp,
+                                        synchronization_status=frame.telemetry.get("telemetry_match_status"),
+                                        recovery_trigger_reason=t_meta.get("primary_reason"),
+                                        recovery_window_id=existing_s_entry.get("recovery_window_id"),
                                     )
+                                    sess_dets_by_frame[gidx] = consolidated_recs
+                                    new_crops = sum(1 for d in consolidated_recs if d.crop_path)
+                                    selected_crops = max(0, selected_crops - old_crops + new_crops)
+                                    total_detections = max(0, total_detections - old_dets + len(consolidated_recs))
+
+                                    existing_s_entry["detections_count"] = len(consolidated_recs)
+                                    existing_s_entry["secondary_inference_applied"] = True
+                                    existing_s_entry["secondary_trigger_reasons"] = list(t_meta.get("trigger_reasons") or [])
+                                    existing_s_entry["secondary_model_calls"] = frame_model_calls
+
+                                    reconciliation_debug_rows.append(
+                                        {
+                                            "global_frame_index": gidx,
+                                            "source_frame_index": frame.source_frame_index,
+                                            "raw_count": r_diag["raw_count"],
+                                            "reconciled_count": r_diag["reconciled_count"],
+                                            "suppressed_duplicate_count": r_diag["suppressed_duplicate_count"],
+                                            "ambiguous_candidate_count": r_diag["ambiguous_candidate_count"],
+                                            "tile_boundary_truncation_count": r_diag["tile_boundary_truncation_count"],
+                                            "decisions": rec_out["raw_decisions"],
+                                        }
+                                    )
+
+                                    elapsed_det = max(1e-3, time.monotonic() - t_det_start)
+                                    det_fps = total_frames_processed / elapsed_det
+                                    with profiler.measure("live_preview_encoding_s"):
+                                        live_inference_store.publish_frame(
+                                            survey_run_id=run.id,
+                                            job_id=job.id,
+                                            frame_bgr_orig=orig_bgr,
+                                            source_video=frame.source_video,
+                                            frame_index=gidx,
+                                            playback_timestamp=frame.global_playback_timestamp,
+                                            frames_processed=total_frames_processed,
+                                            processing_fps=det_fps,
+                                            total_detections=total_detections,
+                                            active_tracks=0,
+                                            estimated_assets=0,
+                                            selected_crops=selected_crops,
+                                            progress_percent=95.0,
+                                            detections=[d.to_dict() for d in consolidated_recs],
+                                            reports_dir=reports_dir,
+                                            min_interval_ms=eff_cfg["live_preview_interval_ms"],
+                                            source_frame_index=frame.source_frame_index,
+                                            total_sampled_frames=total_expected_all + len(rec_targets),
+                                            elapsed_seconds=elapsed_det,
+                                            eta_seconds=None,
+                                            annotated_segments_count=0,
+                                            partial_video_available=False,
+                                        )
+                                    profiler.sample_memory()
+
+                            recon_debug_path = detections_dir / f"{sid}_reconciliation_debug.jsonl"
+                            with recon_debug_path.open("w", encoding="utf-8") as rdbg_out:
+                                for rrow in reconciliation_debug_rows:
+                                    rdbg_out.write(json.dumps(rrow) + "\n")
+
+                            secondary_wall_s += max(0.0, time.monotonic() - t_sec_start)
+
+                        # Pass 4: Merge consolidated detections chronologically and run tracker strictly in order
+                        with (
+                            det_path.open("w", encoding="utf-8") as det_out,
+                            sampled_path.open("w", encoding="utf-8") as sampled_out,
+                        ):
+                            for gidx in sorted(sess_sampled_by_frame.keys()):
+                                s_entry = sess_sampled_by_frame[gidx]
+                                dets = sess_dets_by_frame.get(gidx, [])
+                                tele = sess_telemetry_by_frame.get(gidx, {})
+                                with profiler.measure("tracking_s"):
+                                    assigned = tracker.update(
+                                        gidx,
+                                        dets,
+                                        telemetry=tele,
+                                        frame_timestamp_ms=s_entry.get("timestamp_ms"),
+                                    )
+                                frame_recs: list[dict[str, Any]] = []
+                                for tid, d in assigned:
+                                    rec = d.to_dict()
+                                    rec["track_id"] = tid
+                                    det_out.write(json.dumps(rec) + "\n")
+                                    frame_recs.append(rec)
+                                    all_detection_dicts.append(rec)
+                                s_entry["detections_count"] = len(frame_recs)
+                                all_sampled_frames.append(s_entry)
+                                sampled_out.write(json.dumps(s_entry) + "\n")
 
                     if repo.is_job_cancel_requested(self.db, job.id):
                         raise PipelineCancelledError("Cancelled during detection and tracking.")
@@ -1355,6 +2272,7 @@ class PipelineOrchestrator:
                     with profiler.measure("tracking_s"):
                         tracks = tracker.finalize_all()
                     all_tracks[sid] = tracks
+                    all_session_track_diags.append(tracker.get_tracking_diagnostics())
                     tr_path = tracks_dir / f"{sid}_tracks.json"
                     tr_path.write_text(
                         json.dumps([t.to_dict() for t in tracks], indent=2),
@@ -1408,12 +2326,157 @@ class PipelineOrchestrator:
                     )
                 except Exception as vid_exc:
                     logger.warning("Annotated inference video finalization failed: %s", vid_exc)
+            elif multi_pass_enabled and shutil.which(settings.ffmpeg_path) is not None and total_frames_processed > 0:
+                try:
+                    with profiler.measure("annotated_video_generation_s"):
+                        ann_meta = reconstruct_annotated_video_from_artifacts(
+                            survey_run_id=run.id,
+                            resolution_preset=str(eff_cfg.get("annotated_video_resolution") or "720p"),
+                            timing_mode=str(eff_cfg.get("annotated_video_timing_mode") or "source_duration"),
+                            processed_root=self.processed_root,
+                            outputs_root=self.outputs_root,
+                            sample_interval_fallback=eff_interval,
+                            segment_size_frames=int(eff_cfg.get("annotated_video_segment_frames") or 10),
+                        )
+                    with profiler.measure("database_operations_s"):
+                        repo.save_export_artifact(
+                            self.db,
+                            run.id,
+                            "annotated_video",
+                            Path(ann_meta["file_path"]),
+                            int(ann_meta.get("sampled_frame_count") or total_frames_processed),
+                            metadata=ann_meta,
+                        )
+                    state["annotated_video_meta"] = ann_meta
+                    state["exports"]["annotated_video"] = ann_meta["file_path"]
+                    live_inference_store.update_summary(
+                        run.id,
+                        annotated_video_available=True,
+                        annotated_segments_count=ann_meta.get("segments_count"),
+                        partial_video_available=True,
+                        reports_dir=reports_dir,
+                    )
+                except Exception as vid_exc:
+                    logger.warning("Post-recovery annotated video reconstruction failed: %s", vid_exc)
 
             registry.mark_inference_verified("pole_detector")
             det_elapsed = max(1e-3, time.monotonic() - t_det_start)
             measured_fps = round(total_frames_processed / det_elapsed, 3)
+
+            if total_frames_processed > 0 and total_frames_failed >= total_frames_processed:
+                raise RuntimeError(f"Detection failed on all {total_frames_processed} sampled frames.")
+
+            adaptive_summary: dict[str, Any] | None = None
+            if recovery_enabled:
+                b_limit = rec_agg["recovery_budget_limit"]
+                b_used = rec_agg["additional_processed_frames"]
+                adaptive_summary = {
+                    "enabled": True,
+                    "profile": adaptive_cfg.get("profile"),
+                    "primary_fps": adaptive_cfg.get("primary_fps"),
+                    "recovery_fps": adaptive_cfg.get("recovery_fps"),
+                    "primary_sampled_frames": rec_agg["primary_sampled_frames"],
+                    "recovery_candidate_frames": rec_agg["recovery_candidate_frames"],
+                    "additional_processed_frames": b_used,
+                    "recovery_trigger_distribution": rec_agg["recovery_trigger_distribution"],
+                    "recovery_budget_limit": b_limit,
+                    "recovery_budget_utilization": round(b_used / float(b_limit), 4) if b_limit > 0 else 0.0,
+                    "additional_detections_discovered": rec_agg["additional_detections_discovered"],
+                    "recovery_frames_with_detections": rec_agg["recovery_frames_with_detections"],
+                    "recovery_frames_without_detections": rec_agg["recovery_frames_without_detections"],
+                    "previously_processed_frames_skipped": rec_agg["previously_processed_frames_skipped"],
+                    "failed_and_retried_frames": rec_agg["failed_and_retried_frames"],
+                    "primary_inference_duration_s": round(primary_inference_s, 4),
+                    "recovery_inference_duration_s": round(recovery_inference_s, 4),
+                    "total_processing_overhead_s": round(recovery_wall_s, 4),
+                    "note": (
+                        "Additional detections discovered during recovery are raw frame-level detections, "
+                        "not unique physical poles; recall improvement requires manually verified ground truth."
+                    ),
+                }
+
+            secondary_summary: dict[str, Any] | None = None
+            if secondary_enabled:
+                sec_calls_used_total = sec_agg["high_res_inference_calls"] + sec_agg["tiled_inference_calls"]
+                f_lim = sec_agg["frame_budget_limit"]
+                c_lim = sec_agg["model_call_budget_limit"]
+                secondary_summary = {
+                    "enabled": True,
+                    "high_res_recovery_enabled": bool(secondary_cfg.get("high_res_recovery_enabled")),
+                    "tiled_inference_enabled": bool(secondary_cfg.get("tiled_inference_enabled")),
+                    "secondary_high_res_imgsz": secondary_cfg.get("secondary_high_res_imgsz"),
+                    "tile_geometry": {
+                        "tile_width": secondary_cfg.get("tile_width"),
+                        "tile_height": secondary_cfg.get("tile_height"),
+                        "tile_overlap_x": secondary_cfg.get("tile_overlap_x"),
+                        "tile_overlap_y": secondary_cfg.get("tile_overlap_y"),
+                    },
+                    "standard_inference_calls": standard_inference_calls,
+                    "high_res_inference_calls": sec_agg["high_res_inference_calls"],
+                    "tiled_inference_calls": sec_agg["tiled_inference_calls"],
+                    "total_model_calls": standard_inference_calls + sec_calls_used_total,
+                    "selected_secondary_frames": sec_agg["selected_secondary_frames"],
+                    "tiles_generated": sec_agg["tiles_generated"],
+                    "tiles_processed": sec_agg["tiles_processed"],
+                    "additional_raw_detections": sec_agg["additional_raw_detections"],
+                    "reconciled_detection_count": len(all_detection_dicts),
+                    "suppressed_duplicate_predictions": sec_agg["suppressed_duplicate_predictions"],
+                    "ambiguous_candidate_count": sec_agg["ambiguous_candidate_count"],
+                    "tile_boundary_truncation_count": sec_agg["tile_boundary_truncation_count"],
+                    "secondary_inference_duration_s": round(secondary_inference_s, 4),
+                    "frame_budget_limit": f_lim,
+                    "frame_budget_utilization": round(sec_agg["selected_secondary_frames"] / float(f_lim), 4) if f_lim > 0 else 0.0,
+                    "model_call_budget_limit": c_lim,
+                    "model_call_budget_utilization": round(sec_calls_used_total / float(c_lim), 4) if c_lim > 0 else 0.0,
+                    "total_processing_overhead_s": round(secondary_wall_s, 4),
+                    "exploration_frames_selected": sec_agg["exploration_frames_selected"],
+                    "trigger_distribution": sec_agg["trigger_distribution"],
+                    "note": (
+                        "Additional raw detections and reconciled frame-level detections are NOT unique physical poles; "
+                        "physical recall improvement requires manually verified ground truth."
+                    ),
+                }
+
+            total_source_frames_all = sum(int(s.get("total_frames") or 0) for s in sessions_list)
+            cov_report = build_detection_coverage_report(
+                sampled_frames=all_sampled_frames,
+                detections=all_detection_dicts,
+                total_source_frames=total_source_frames_all,
+                effective_config=det_cfg_val["effective_config"],
+                unsupported_options=eff_cfg["unsupported_detection_options"],
+                rejected_candidates=all_rejected_candidates,
+                total_wall_seconds=det_elapsed,
+                total_inference_seconds=total_inference_s,
+                adaptive_recovery_summary=adaptive_summary,
+                secondary_inference_summary=secondary_summary,
+            )
+            cov_path = save_detection_coverage_report(
+                cov_report, detections_dir / "detection_coverage_report.json"
+            )
+            state["detection_coverage_report"] = cov_report
+            det_stage_warnings.extend(cov_report.get("potential_coverage_risks") or [])
+
+            flat_tracks = [tr for tr_list in all_tracks.values() for tr in tr_list]
+            track_quality_rep = build_tracking_quality_report(
+                flat_tracks,
+                session_diagnostics=all_session_track_diags,
+                processing_duration_s=profiler.get_total_seconds("tracking_s"),
+            )
+            track_quality_path = save_tracking_quality_report(
+                track_quality_rep, tracks_dir / "tracking_quality_report.json"
+            )
+            state["tracking_quality_report"] = track_quality_rep
+            det_stage_warnings.extend(
+                track_quality_rep.get("diagnostics", {}).get("potential_fragmentation_risks") or []
+            )
+
             state["session_tracks"] = all_tracks
-            out_refs = {"tracks_dir": str(tracks_dir), "detections_dir": str(detections_dir)}
+            out_refs = {
+                "tracks_dir": str(tracks_dir),
+                "tracking_quality_report": str(track_quality_path),
+                "detections_dir": str(detections_dir),
+                "detection_coverage_report": str(cov_path),
+            }
             if ann_meta:
                 out_refs["annotated_video"] = ann_meta["file_path"]
             return (
@@ -1424,10 +2487,12 @@ class PipelineOrchestrator:
                     "detection_runtime": active_rt,
                     "detection_image_size": eff_imgsz,
                     "crop_padding": eff_cfg["crop_padding"],
+                    "effective_detection_config": det_cfg_val["effective_config"],
                 },
                 out_refs,
                 {
                     "frames_processed": total_frames_processed,
+                    "frames_failed": total_frames_failed,
                     "estimated_sampled_frames": total_expected_all,
                     "total_detections": total_detections,
                     "selected_crops": selected_crops,
@@ -1440,29 +2505,141 @@ class PipelineOrchestrator:
                         profiler.get_total_seconds("annotated_video_generation_s"), 3
                     ),
                 },
-                [],
+                list(dict.fromkeys(det_stage_warnings)),
             )
 
         if stage_name == "asset_association_and_views":
+            eff_cfg = state["effective_config"]
             session_assets: dict[str, list[dict]] = {}
             warns: list[str] = []
             asset_offset = 0
-            crop_pad = state["effective_config"]["crop_padding"]
+            crop_pad = eff_cfg["crop_padding"]
+
+            tracklet_cfg = resolve_tracklet_association_config(
+                enabled=eff_cfg.get("tracklet_association_enabled"),
+                cross_clip_enabled=eff_cfg.get("tracklet_cross_clip_enabled"),
+                within_clip_max_gap_seconds=eff_cfg.get("tracklet_within_clip_max_gap_seconds"),
+                cross_clip_max_gap_seconds=eff_cfg.get("tracklet_cross_clip_max_gap_seconds"),
+                min_evidence_factors=eff_cfg.get("tracklet_min_evidence_factors"),
+                auto_accept_threshold=eff_cfg.get("tracklet_auto_accept_threshold"),
+                ambiguity_margin=eff_cfg.get("tracklet_ambiguity_margin"),
+                use_appearance_descriptor=eff_cfg.get("tracklet_use_appearance_descriptor"),
+                spatial_limit_meters=eff_cfg.get("cross_clip_spatial_threshold_meters"),
+            )
+            eff_cfg["tracklet_association_config"] = tracklet_cfg
+            grouping_cfg = resolve_asset_grouping_config(
+                conflict_safe_enabled=eff_cfg.get("conflict_safe_asset_grouping_enabled"),
+                auto_merge_enabled=eff_cfg.get("asset_grouping_auto_merge_enabled"),
+                min_meaningful_evidence=eff_cfg.get("asset_grouping_min_meaningful_evidence"),
+                auto_merge_threshold=eff_cfg.get("asset_grouping_auto_merge_threshold"),
+                ambiguity_margin=eff_cfg.get("asset_grouping_ambiguity_margin"),
+                retain_unconfirmed=eff_cfg.get("asset_grouping_retain_unconfirmed"),
+                cross_clip_max_gap_seconds=eff_cfg.get("cross_clip_max_gap_seconds"),
+            )
+            eff_cfg["asset_grouping_config"] = grouping_cfg
+            full_view_cfg = resolve_full_view_selection_config(eff_cfg)
+            eff_cfg["full_view_selection_config"] = full_view_cfg
+            top_view_cfg = resolve_top_view_selection_config(eff_cfg)
+            eff_cfg["top_view_selection_config"] = top_view_cfg
+            fv_frame_cache = BoundedFrameCache(max_entries=16)
+            full_view_outcomes: list[dict[str, Any]] = []
+            top_view_outcomes: list[dict[str, Any]] = []
+            t_full_view_s = 0.0
+            t_top_view_s = 0.0
+
+            merge_reports_map = state.get("merge_reports") or {}
+            all_tracklets_agg: list[Any] = []
+            all_candidates_agg: list[Any] = []
+            all_grouped_assets_flat: list[Any] = []
+            all_grouping_decisions: list[dict[str, Any]] = []
+            track_to_asset_agg: dict[str, str] = {}
+            obs_to_asset_agg: dict[str, str] = {}
+            grp_sums: dict[str, int] = {
+                "total_tracks": 0,
+                "retained_tracks": 0,
+                "accepted_group_merges": 0,
+                "rejected_group_merges": 0,
+                "hard_identity_conflicts": 0,
+                "transitive_conflicts_prevented": 0,
+                "cross_clip_used": 0,
+                "unassigned_observations": 0,
+                "duplicate_observation_assignments": 0,
+            }
+            grp_dur_s = 0.0
+            t_assoc_total_s = 0.0
 
             for sid, tracks in state["session_tracks"].items():
-                assets = associate_physical_assets(tracks)
-                # Ensure globally unique asset codes across sessions in the same survey run
+                clip_gaps_ms: dict[tuple[int, int], float] = {}
+                m_rep_s = merge_reports_map.get(sid) or {}
+                clip_offs = m_rep_s.get("clip_offsets") or []
+                for c_prev, c_next in zip(clip_offs, clip_offs[1:]):
+                    prev_ci = int(c_prev["clip_index"])
+                    next_ci = int(c_next["clip_index"])
+                    gap_val = c_next.get("recording_gap_from_previous_clip_ms")
+                    if gap_val is not None:
+                        clip_gaps_ms[(prev_ci, next_ci)] = float(gap_val)
+
+                sess_continuity = {sid: {"clip_gaps_ms": clip_gaps_ms}} if clip_gaps_ms else None
+                sess_tracklet_res = associate_tracklets(
+                    tracks,
+                    config=tracklet_cfg,
+                    session_continuity=sess_continuity,
+                )
+                all_tracklets_agg.extend(sess_tracklet_res.get("tracklets") or [])
+                all_candidates_agg.extend(sess_tracklet_res.get("candidates") or [])
+                t_assoc_total_s += float(
+                    sess_tracklet_res["report"]["summary"].get("processing_duration_s") or 0.0
+                )
+
+                sess_grp_res = group_physical_pole_assets(
+                    tracks,
+                    config=grouping_cfg,
+                    tracklet_association_result=sess_tracklet_res,
+                )
+                assets = sess_grp_res["assets"]
+                grp_rep_s = sess_grp_res["report"]["summary"]
+                grp_sums["total_tracks"] += int(grp_rep_s["total_finalized_tracks"])
+                grp_sums["retained_tracks"] += int(grp_rep_s["total_tracklets"])
+                grp_sums["accepted_group_merges"] += int(grp_rep_s["accepted_group_merges"])
+                grp_sums["rejected_group_merges"] += int(grp_rep_s["rejected_group_merges"])
+                grp_sums["hard_identity_conflicts"] += int(grp_rep_s["hard_identity_conflicts"])
+                grp_sums["transitive_conflicts_prevented"] += int(grp_rep_s["transitive_conflicts_prevented"])
+                grp_sums["cross_clip_used"] += int(grp_rep_s["cross_clip_associations_used"])
+                grp_sums["unassigned_observations"] += int(grp_rep_s["unassigned_observations"])
+                grp_sums["duplicate_observation_assignments"] += int(grp_rep_s["duplicate_observation_assignments"])
+                grp_dur_s += float(grp_rep_s.get("processing_duration_s") or 0.0)
+                all_grouping_decisions.extend(sess_grp_res.get("grouping_decisions") or [])
+                for tk, aid in (sess_grp_res.get("track_to_asset") or {}).items():
+                    track_to_asset_agg[f"{sid}:{tk}"] = aid
+                obs_to_asset_agg.update(sess_grp_res.get("observation_to_asset") or {})
+
+                # Ensure globally unique survey-local asset codes across sessions in the same survey run
                 for a in assets:
                     asset_offset += 1
                     a.asset_id = f"POLE-{asset_offset:04d}"
+                all_grouped_assets_flat.extend(assets)
 
                 bundles: list[dict] = []
                 for asset in assets:
-                    top_view, top_obs = select_best_top_view(
+                    t_tv0 = time.perf_counter()
+                    top_view, top_obs, tv_outcome = select_best_top_view_with_report(
                         asset,
+                        config=top_view_cfg,
                         min_suitability_score=state["effective_config"]["top_view_min_suitability_score"],
+                        frame_cache=fv_frame_cache,
+                        require_synchronized_telemetry=True,
+                        require_source_image=True,
                     )
-                    cls_view, cls_obs = select_best_classification_view(asset)
+                    t_top_view_s += max(0.0, time.perf_counter() - t_tv0)
+                    top_view_outcomes.append(tv_outcome)
+                    t_fv0 = time.perf_counter()
+                    cls_view, cls_obs, fv_outcome = select_best_classification_view_with_report(
+                        asset,
+                        config=full_view_cfg,
+                        frame_cache=fv_frame_cache,
+                    )
+                    t_full_view_s += max(0.0, time.perf_counter() - t_fv0)
+                    full_view_outcomes.append(fv_outcome)
                     mat_view, mat_obs = select_best_material_view(asset)
                     materialize_asset_views(
                         asset,
@@ -1473,10 +2650,15 @@ class PipelineOrchestrator:
                         assets_dir,
                         material_view=mat_view,
                         material_obs=mat_obs,
-                        crop_padding=crop_pad,
+                        crop_padding=float(full_view_cfg["crop_padding"]),
+                        frame_cache=fv_frame_cache,
                     )
                     if asset.review_required:
                         warns.extend(asset.review_reasons)
+                    if top_view.requires_review and top_view.review_reason:
+                        warns.append(f"{asset.asset_id}: {top_view.review_reason}")
+                    if cls_view.requires_review and cls_view.review_reason:
+                        warns.append(f"{asset.asset_id}: {cls_view.review_reason}")
                     bundles.append(
                         {
                             "asset": asset,
@@ -1487,6 +2669,77 @@ class PipelineOrchestrator:
                     )
                 session_assets[sid] = bundles
 
+            agg_tracklet_report = build_tracklet_association_report(
+                tracklets=all_tracklets_agg,
+                candidates=all_candidates_agg,
+                enabled=bool(tracklet_cfg["enabled"]),
+                processing_duration_s=t_assoc_total_s,
+                cross_clip_enabled=bool(tracklet_cfg["cross_clip_enabled"]),
+            )
+            tracklet_artifacts = save_tracklet_association_artifacts(
+                {"candidates": all_candidates_agg, "report": agg_tracklet_report},
+                tracks_dir,
+            )
+            state["tracklet_association_report"] = agg_tracklet_report
+
+            raw_det_cnt = (
+                (state.get("detection_coverage_report") or {})
+                .get("observed_measurements", {})
+                .get("total_raw_detections")
+            )
+            agg_grouping_report = build_physical_asset_grouping_report(
+                assets=all_grouped_assets_flat,
+                total_tracks=grp_sums["total_tracks"],
+                retained_tracks=grp_sums["retained_tracks"],
+                raw_detections_count=(
+                    int(raw_det_cnt)
+                    if raw_det_cnt is not None
+                    else sum(len(a.observations) for a in all_grouped_assets_flat)
+                ),
+                accepted_group_merges=grp_sums["accepted_group_merges"],
+                rejected_group_merges=grp_sums["rejected_group_merges"],
+                hard_identity_conflicts=grp_sums["hard_identity_conflicts"],
+                transitive_conflicts_prevented=grp_sums["transitive_conflicts_prevented"],
+                cross_clip_used=grp_sums["cross_clip_used"],
+                unassigned_observations=grp_sums["unassigned_observations"],
+                duplicate_observation_assignments=grp_sums["duplicate_observation_assignments"],
+                processing_duration_s=grp_dur_s,
+            )
+            grouping_artifacts = save_physical_asset_grouping_artifacts(
+                {
+                    "report": agg_grouping_report,
+                    "grouping_decisions": all_grouping_decisions,
+                    "track_to_asset": track_to_asset_agg,
+                    "observation_to_asset": obs_to_asset_agg,
+                },
+                assets_dir,
+            )
+            state["physical_asset_grouping_report"] = agg_grouping_report
+
+            full_view_report = build_full_view_selection_report(
+                full_view_outcomes,
+                config=full_view_cfg,
+                processing_duration_s=t_full_view_s,
+            )
+            full_view_artifacts = save_full_view_selection_artifacts(
+                full_view_outcomes,
+                full_view_report,
+                assets_dir,
+            )
+            state["full_view_selection_report"] = full_view_report
+
+            top_view_report = build_top_view_selection_report(
+                top_view_outcomes,
+                config=top_view_cfg,
+                processing_duration_s=t_top_view_s,
+            )
+            top_view_artifacts = save_top_view_selection_artifacts(
+                top_view_outcomes,
+                top_view_report,
+                assets_dir,
+            )
+            state["top_view_selection_report"] = top_view_report
+
             live_inference_store.update_summary(
                 run.id,
                 stage="asset_association_and_views",
@@ -1495,9 +2748,37 @@ class PipelineOrchestrator:
             )
             state["session_assets"] = session_assets
             return (
-                {"sessions": list(session_assets.keys())},
-                {"assets_dir": str(assets_dir)},
-                {"physical_assets": asset_offset},
+                {
+                    "sessions": list(session_assets.keys()),
+                    "tracklet_association_enabled": bool(tracklet_cfg["enabled"]),
+                    "conflict_safe_asset_grouping_enabled": True,
+                    "full_view_min_quality_score": full_view_cfg["min_quality_score"],
+                    "top_view_min_suitability_score": top_view_cfg["min_suitability_score"],
+                },
+                {
+                    "assets_dir": str(assets_dir),
+                    "tracklet_association_report": str(tracklet_artifacts["report_path"]),
+                    "tracklet_candidates": str(tracklet_artifacts["candidates_path"]),
+                    "physical_asset_grouping_report": str(grouping_artifacts["report_path"]),
+                    "asset_grouping_decisions": str(grouping_artifacts["decisions_path"]),
+                    "track_and_observation_asset_map": str(grouping_artifacts["mapping_path"]),
+                    "full_view_selection_report": str(full_view_artifacts["full_view_selection_report_json"]),
+                    "full_view_candidates": str(full_view_artifacts["full_view_candidates_jsonl"]),
+                    "top_view_selection_report": str(top_view_artifacts["top_view_selection_report_json"]),
+                    "top_view_candidates": str(top_view_artifacts["top_view_candidates_jsonl"]),
+                },
+                {
+                    "physical_assets": asset_offset,
+                    "resolved_assets": agg_grouping_report["summary"]["resolved_asset_count"],
+                    "unresolved_candidates": agg_grouping_report["summary"]["unresolved_candidate_count"],
+                    "tracklet_candidates": len(all_candidates_agg),
+                    "tracklets_accepted_links": agg_tracklet_report["summary"]["accepted_associations"],
+                    "full_view_review_required": full_view_report["summary"]["requires_full_view_review_count"],
+                    "full_view_fallback_count": full_view_report["summary"]["fallback_selected_count"],
+                    "top_view_selected_count": top_view_report["summary"]["assets_with_selected_top_view"],
+                    "top_view_review_required": top_view_report["summary"]["assets_requiring_top_view_review"],
+                    "top_view_fallback_count": top_view_report["summary"]["assets_with_fallback_evidence_only"],
+                },
                 warns,
             )
 
@@ -1519,7 +2800,15 @@ class PipelineOrchestrator:
             network_type = state["survey_context"]["workspace"].network_type
 
             persisted_bundles: list[dict] = []
+            pending_saves: list[dict[str, Any]] = []
             warns: list[str] = []
+            t_geo_total_s = 0.0
+            merge_reports_map = state.get("merge_reports") or {}
+            assets_dir = Path(state.get("assets_dir") or (self.processed_root / run.id / "assets"))
+            enh_cfg = resolve_enhancement_config(eff_cfg)
+            eff_cfg["image_enhancement_config"] = enh_cfg
+            enh_frame_cache = BoundedFrameCache(max_entries=16)
+            enhancement_outcomes: list[dict[str, Any]] = []
 
             for sid, bundles in state["session_assets"].items():
                 telemetry_path = Path(state["master_srt_reports"][sid]["master_telemetry_path"])
@@ -1529,6 +2818,16 @@ class PipelineOrchestrator:
                     if line.strip()
                 ]
 
+                clip_gaps_ms: dict[tuple[int, int], float] = {}
+                m_rep_s = merge_reports_map.get(sid) or {}
+                clip_offs = m_rep_s.get("clip_offsets") or []
+                for c_prev, c_next in zip(clip_offs, clip_offs[1:]):
+                    prev_ci = int(c_prev["clip_index"])
+                    next_ci = int(c_next["clip_index"])
+                    gap_val = c_next.get("recording_gap_from_previous_clip_ms")
+                    if gap_val is not None:
+                        clip_gaps_ms[(min(prev_ci, next_ci), max(prev_ci, next_ci))] = float(gap_val)
+
                 frame_pole_counts: dict[int, int] = {}
                 for b in bundles:
                     for obs in b["asset"].observations:
@@ -1536,11 +2835,14 @@ class PipelineOrchestrator:
 
                 db_sess = state["session_db_records"].get(sid)
                 for b in bundles:
+                    if repo.is_job_cancel_requested(self.db, job.id):
+                        raise PipelineCancelledError("Cancelled during geolocation and enhancement.")
                     asset = b["asset"]
                     top_view = b["top_view"]
                     cls_view = b["cls_view"]
                     mat_view = b.get("mat_view")
 
+                    t_g0 = time.perf_counter()
                     with profiler.measure("geolocation_s"):
                         geo_res = estimate_pole_geolocation(
                             asset=asset,
@@ -1549,7 +2851,56 @@ class PipelineOrchestrator:
                             frame_pole_counts=frame_pole_counts,
                             neighbourhood_size=eff_cfg["gps_neighbourhood_frames"],
                             cluster_radius_meters=eff_cfg["gps_cluster_radius_meters"],
+                            jump_threshold_meters=eff_cfg.get("gps_jump_threshold_meters"),
+                            validated_clip_gaps_ms=clip_gaps_ms or None,
                         )
+                    t_geo_total_s += max(0.0, time.perf_counter() - t_g0)
+
+                    # Preserve unenhanced full_view path for optional material classification (Phase 6 Section 12)
+                    orig_full_path = str(assets_dir / asset.asset_id / "full_view.jpg")
+                    orig_cls_path_snapshot = cls_view.image_path
+                    enh_outcome = process_asset_image_enhancement(
+                        asset=asset,
+                        classification_view=cls_view,
+                        assets_root=assets_dir,
+                        config=enh_cfg,
+                        frame_cache=enh_frame_cache,
+                    )
+                    enhancement_outcomes.append(enh_outcome)
+
+                    if enh_outcome.get("enabled"):
+                        if isinstance(cls_view.evidence, dict):
+                            cls_view.evidence["image_enhancement"] = {
+                                "outcome": enh_outcome.get("outcome"),
+                                "profile": enh_outcome.get("profile"),
+                                "applied_for_classification": enh_outcome.get("applied_for_classification"),
+                                "classification_input_path": enh_outcome.get("classification_input_path"),
+                                "enhanced_image_path": enh_outcome.get("enhanced_image_path"),
+                                "degradation_categories": (enh_outcome.get("original_assessment") or {}).get("categories"),
+                                "applied_operations": [op["name"] for op in (enh_outcome.get("applied_operations") or [])],
+                                "requires_image_quality_review": enh_outcome.get("requires_image_quality_review"),
+                            }
+                        if enh_outcome.get("requires_image_quality_review") and not cls_view.requires_review:
+                            cls_view.requires_review = True
+                            cls_view.review_reason = enh_outcome.get("review_reason")
+                        ev_file = assets_dir / asset.asset_id / "evidence.json"
+                        if ev_file.is_file():
+                            try:
+                                ev_payload = json.loads(ev_file.read_text(encoding="utf-8"))
+                                ev_payload["image_enhancement"] = {
+                                    "outcome": enh_outcome.get("outcome"),
+                                    "profile": enh_outcome.get("profile"),
+                                    "classification_input_policy": enh_outcome.get("classification_input_policy"),
+                                    "applied_for_classification": enh_outcome.get("applied_for_classification"),
+                                    "original_image_path": enh_outcome.get("original_image_path"),
+                                    "classification_input_path": enh_outcome.get("classification_input_path"),
+                                    "enhanced_image_path": enh_outcome.get("enhanced_image_path"),
+                                    "recommended_alternative": enh_outcome.get("recommended_alternative"),
+                                }
+                                ev_file.write_text(json.dumps(ev_payload, indent=2), encoding="utf-8")
+                            except Exception:
+                                pass
+
                     if classifier is not None:
                         with profiler.measure("electrical_classification_s"):
                             cls_res = classify_physical_pole(
@@ -1560,9 +2911,43 @@ class PipelineOrchestrator:
                                 network_type=network_type,
                                 min_confidence=eff_cfg["classification_confidence_threshold"],
                             )
+                            # In benchmark_original_and_enhanced policy, also evaluate accepted enhanced crop without overriding primary
+                            if (
+                                enh_cfg["enabled"]
+                                and enh_cfg["classification_input_policy"] == "benchmark_original_and_enhanced"
+                                and enh_outcome.get("outcome") == "enhancement_accepted"
+                                and enh_outcome.get("enhanced_image_path")
+                            ):
+                                from copy import copy as _shallow_copy
+
+                                enh_view_probe = _shallow_copy(cls_view)
+                                enh_view_probe.image_path = enh_outcome["enhanced_image_path"]
+                                enh_probe_res = classify_physical_pole(
+                                    asset=asset,
+                                    classification_view=enh_view_probe,
+                                    classifier_adapter=classifier,
+                                    top_view=top_view,
+                                    network_type=network_type,
+                                    min_confidence=eff_cfg["classification_confidence_threshold"],
+                                )
+                                enh_outcome["paired_classification_probe"] = {
+                                    "original_class": cls_res.predicted_class,
+                                    "original_confidence": cls_res.classification_confidence,
+                                    "enhanced_class": enh_probe_res.predicted_class,
+                                    "enhanced_confidence": enh_probe_res.classification_confidence,
+                                }
                         with profiler.measure("material_classification_s"):
+                            # Material classifier MUST receive unenhanced original crop unless validated
+                            mat_input_view = mat_view
+                            if mat_input_view is None:
+                                from copy import copy as _shallow_copy
+
+                                mat_input_view = _shallow_copy(cls_view)
+                                mat_input_view.image_path = (
+                                    orig_full_path if Path(orig_full_path).is_file() else orig_cls_path_snapshot
+                                )
                             attr_results = infer_optional_attributes(
-                                classification_view=mat_view or cls_view,
+                                classification_view=mat_input_view,
                                 available_adapters=opt_adapters,
                                 configured_attribute_specs=opt_specs,
                             )
@@ -1583,33 +2968,80 @@ class PipelineOrchestrator:
                         )
                         attr_results = []
 
-                    with profiler.measure("database_operations_s"):
-                        pa = repo.save_physical_asset_bundle(
-                            db=self.db,
-                            survey_run_id=run.id,
-                            session_db_id=db_sess.id if db_sess else None,
-                            asset=asset,
-                            top_view=top_view,
-                            cls_view=cls_view,
-                            geo_res=geo_res,
-                            cls_res=cls_res,
-                            attr_results=attr_results,
-                            det_model_version=detector.spec.model_version,
-                            commit=False,
-                        )
-                    if pa.review_required and pa.review_reason:
-                        warns.append(f"{pa.asset_code}: {pa.review_reason}")
-                    persisted_bundles.append(
+                    pending_saves.append(
                         {
-                            "db_asset": pa,
+                            "db_sess": db_sess,
                             "asset": asset,
                             "top_view": top_view,
                             "cls_view": cls_view,
-                            "geo": geo_res,
-                            "cls": cls_res,
-                            "attrs": attr_results,
+                            "geo_res": geo_res,
+                            "cls_res": cls_res,
+                            "attr_results": attr_results,
                         }
                     )
+
+            all_geo_results = [item["geo_res"] for item in pending_saves]
+            conflict_report = detect_coordinate_conflicts(
+                all_geo_results,
+                conflict_distance_meters=eff_cfg.get("gps_conflict_distance_meters"),
+            )
+            apply_coordinate_conflicts_to_results(all_geo_results, conflict_report)
+
+            geo_report = build_geolocation_selection_report(
+                all_geo_results,
+                conflict_report,
+                effective_config=eff_cfg,
+                processing_duration_s=t_geo_total_s,
+            )
+            geo_artifacts = save_geolocation_artifacts(
+                all_geo_results,
+                conflict_report,
+                geo_report,
+                assets_dir,
+            )
+            state["geolocation_selection_report"] = geo_report
+            state["coordinate_conflicts_report"] = conflict_report
+
+            enh_report = build_image_enhancement_report(enhancement_outcomes, config=enh_cfg)
+            enh_artifacts = save_image_enhancement_artifacts(enhancement_outcomes, enh_report, assets_dir)
+            state["image_enhancement_report"] = enh_report
+
+            for item in pending_saves:
+                asset = item["asset"]
+                top_view = item["top_view"]
+                cls_view = item["cls_view"]
+                geo_res = item["geo_res"]
+                cls_res = item["cls_res"]
+                attr_results = item["attr_results"]
+                db_sess = item["db_sess"]
+
+                with profiler.measure("database_operations_s"):
+                    pa = repo.save_physical_asset_bundle(
+                        db=self.db,
+                        survey_run_id=run.id,
+                        session_db_id=db_sess.id if db_sess else None,
+                        asset=asset,
+                        top_view=top_view,
+                        cls_view=cls_view,
+                        geo_res=geo_res,
+                        cls_res=cls_res,
+                        attr_results=attr_results,
+                        det_model_version=detector.spec.model_version,
+                        commit=False,
+                    )
+                if pa.review_required and pa.review_reason:
+                    warns.append(f"{pa.asset_code}: {pa.review_reason}")
+                persisted_bundles.append(
+                    {
+                        "db_asset": pa,
+                        "asset": asset,
+                        "top_view": top_view,
+                        "cls_view": cls_view,
+                        "geo": geo_res,
+                        "cls": cls_res,
+                        "attrs": attr_results,
+                    }
+                )
 
             with profiler.measure("database_operations_s"):
                 self.db.commit()
@@ -1624,12 +3056,29 @@ class PipelineOrchestrator:
             )
             state["asset_bundles"] = persisted_bundles
             return (
-                {"network_type": network_type, "mode": run_mode},
-                {"physical_assets_persisted": len(persisted_bundles)},
+                {
+                    "network_type": network_type,
+                    "mode": run_mode,
+                    "image_enhancement_profile": enh_cfg["profile"],
+                    "classification_input_policy": enh_cfg["classification_input_policy"],
+                },
+                {
+                    "physical_assets_persisted": len(persisted_bundles),
+                    "geolocation_selection_report": geo_artifacts["geolocation_selection_report_json"],
+                    "geolocation_candidates": geo_artifacts["geolocation_candidates_jsonl"],
+                    "coordinate_conflicts": geo_artifacts["coordinate_conflicts_json"],
+                    "image_enhancement_report": enh_artifacts["image_enhancement_report_json"],
+                    "image_enhancement_decisions": enh_artifacts["image_enhancement_decisions_jsonl"],
+                    "image_quality_summary": enh_artifacts["image_quality_summary_csv"],
+                },
                 {
                     "assets_processed": len(persisted_bundles),
                     "review_required_count": sum(1 for b in persisted_bundles if b["db_asset"].review_required),
                     "classified_count": sum(1 for b in persisted_bundles if b["db_asset"].predicted_class is not None),
+                    "coordinate_conflicts_total": int(conflict_report["total_conflicts"]),
+                    "supported_coordinate_estimates": geo_report["summary"]["assets_with_supported_coordinate_estimates"],
+                    "enhancement_accepted_count": enh_report["summary"]["enhancement_accepted_count"],
+                    "enhancement_rejected_count": enh_report["summary"]["enhancement_rejected_count"],
                 },
                 warns,
             )
@@ -1990,6 +3439,7 @@ class PipelineOrchestrator:
             "duration_seconds": round(duration_sec, 3),
             "timing_breakdown": timing_breakdown,
             "annotated_video": state.get("annotated_video_meta"),
+            "detection_coverage_report": state.get("detection_coverage_report"),
             "error_message": error_message if error_message is not None else refreshed_job.error_message,
             "model_availability": state.get("model_availability"),
             "material_classification_status": state.get("material_classification_status"),

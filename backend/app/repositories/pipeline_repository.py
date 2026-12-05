@@ -437,11 +437,13 @@ def save_physical_asset_bundle(
     reasons: list[str] = []
     if asset.review_required:
         reasons.extend(asset.review_reasons)
+    if getattr(asset, "identity_resolution_status", "resolved") != "resolved" and not asset.review_reasons:
+        reasons.append(f"Identity resolution status is '{asset.identity_resolution_status}'; review required.")
     if geo_res.review_required and geo_res.review_reason:
         reasons.append(geo_res.review_reason)
     if cls_res.review_required and cls_res.review_reason:
         reasons.append(cls_res.review_reason)
-    review_required = bool(reasons)
+    review_required = bool(reasons) or (getattr(asset, "identity_resolution_status", "resolved") != "resolved")
     review_reason = "; ".join(dict.fromkeys(reasons)) if reasons else None
 
     pa = PhysicalAsset(
@@ -775,6 +777,7 @@ def build_asset_export_rows(db: Session, survey_run_id: str) -> list[dict[str, A
                 "source_frame_index": a.source_frame_index,
                 "global_frame_index": a.global_frame_index,
                 "recording_timestamp": a.recording_timestamp,
+                "association_status": a.association_status,
                 "review_required": a.review_required,
                 "review_reason": a.review_reason,
                 "detection_model_version": a.detection_model_version,

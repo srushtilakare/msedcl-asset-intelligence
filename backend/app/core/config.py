@@ -65,6 +65,15 @@ class Settings(BaseSettings):
     frame_sample_interval: int = 1
     default_target_sampling_fps: float = 2.0
     default_sampling_mode: str = "fixed_fps"
+    adaptive_recovery_enabled: bool = False
+    adaptive_sampling_profile: str | None = None
+    adaptive_recovery_fps: float = 6.0
+    adaptive_max_additional_budget_ratio: float = 0.50
+    adaptive_max_recovery_window_seconds: float = 3.0
+    adaptive_low_conf_threshold: float = 0.40
+    adaptive_empty_interval_seconds: float = 4.0
+    adaptive_boundary_recovery_enabled: bool = True
+    adaptive_max_inference_retries: int = 1
     inference_resize_width: int | None = None
     save_evidence_frames: bool = True
 
@@ -74,8 +83,24 @@ class Settings(BaseSettings):
     cpu_inference_threads: int | None = None
     detection_confidence_threshold: float = 0.25
     detection_iou_threshold: float = 0.45
+    detection_max_detections: int | None = None
     detection_tile_size: int | None = None
     detection_tile_overlap: float = 0.2
+    high_res_recovery_enabled: bool = False
+    secondary_high_res_imgsz: int | None = 1280
+    tiled_inference_enabled: bool = False
+    tile_width: int = 1280
+    tile_height: int = 1280
+    tile_overlap_x: float = 0.20
+    tile_overlap_y: float = 0.20
+    secondary_max_frames: int = 30
+    secondary_max_model_calls: int = 120
+    secondary_max_tiles_per_frame: int = 12
+    tile_confidence_threshold: float = 0.25
+    secondary_exploration_budget_ratio: float = 0.25
+    secondary_low_conf_threshold: float = 0.40
+    secondary_small_bbox_area_ratio: float = 0.004
+    secondary_empty_interval_seconds: float = 4.0
 
     # Annotated inference video output
     annotated_video_resolution: str = "720p"
@@ -85,24 +110,105 @@ class Settings(BaseSettings):
     # Multi-object tracking & physical asset association
     tracker_type: str = "bytetrack"
     tracker_max_age_frames: int = 30
+    tracker_max_age_seconds: float = 2.0
     tracker_min_hits: int = 2
     tracker_iou_threshold: float = 0.3
+    tracker_high_conf_threshold: float = 0.45
+    tracker_low_conf_threshold: float = 0.15
+    tracker_candidate_min_confidence: float | None = None
+    tracker_max_center_distance_ratio: float = 0.22
+    tracker_ambiguity_margin: float = 0.12
+    tracklet_association_enabled: bool = False
+    tracklet_cross_clip_enabled: bool = True
+    tracklet_within_clip_max_gap_seconds: float = 5.0
+    tracklet_cross_clip_max_gap_seconds: float = 8.0
+    tracklet_min_evidence_factors: int = 2
+    tracklet_auto_accept_threshold: float = 0.65
+    tracklet_ambiguity_margin: float = 0.10
+    tracklet_use_appearance_descriptor: bool = True
+    conflict_safe_asset_grouping_enabled: bool = True
+    asset_grouping_auto_merge_enabled: bool = False
+    asset_grouping_min_meaningful_evidence: int = 2
+    asset_grouping_auto_merge_threshold: float = 0.72
+    asset_grouping_ambiguity_margin: float = 0.10
+    asset_grouping_retain_unconfirmed: bool = True
     cross_clip_max_gap_seconds: float = 5.0
     cross_clip_spatial_threshold_meters: float = 30.0
 
     # Observation selection
     top_view_min_suitability_score: float = 0.45
-    top_view_center_weight: float = 0.35
+    top_view_center_weight: float = 0.25
+    top_view_nadir_pitch_tolerance_deg: float = 20.0
+    top_view_max_sync_diff_ms: float = 250.0
+    top_view_max_alternatives: int = 3
+    top_view_min_crop_width: int = 16
+    top_view_min_crop_height: int = 16
+    top_view_min_sharpness: float = 12.0
+    top_view_crop_padding: float = 0.05
+    # Experimental top-view quality weighting defaults (subject to calibration on labeled data)
+    top_view_weight_viewpoint: float = 0.35
+    top_view_weight_alignment: float = 0.25
+    top_view_weight_telemetry: float = 0.15
+    top_view_weight_structure: float = 0.10
+    top_view_weight_sharpness: float = 0.10
+    top_view_weight_confidence: float = 0.05
+    full_view_min_quality_score: float = 0.45
+    full_view_min_crop_width: int = 24
+    full_view_min_crop_height: int = 32
+    full_view_min_sharpness: float = 15.0
+    full_view_crop_padding: float = 0.06
+    full_view_max_alternatives: int = 3
+    # Experimental full-view quality weighting defaults (subject to calibration on labeled data)
+    full_view_weight_sharpness: float = 0.24
+    full_view_weight_resolution: float = 0.20
+    full_view_weight_completeness: float = 0.22
+    full_view_weight_exposure: float = 0.10
+    full_view_weight_structure: float = 0.12
+    full_view_weight_confidence: float = 0.12
 
-    # Classification
+    # Classification & image enhancement (Phase 6 opt-in conservative defaults)
     classification_min_confidence: float = 0.60
     classification_low_margin_threshold: float = 0.15
+    image_enhancement_enabled: bool = False
+    image_enhancement_profile: str = "disabled"  # disabled | fast | balanced | quality_priority
+    classification_input_policy: str = "original_only"  # original_only | enhanced_if_accepted | benchmark_original_and_enhanced
+    image_enhancement_retain_artifacts: bool = True
+    image_enhancement_max_operations: int = 3
+    image_enhancement_mild_blur_laplacian: float = 95.0
+    image_enhancement_severe_blur_laplacian: float = 25.0
+    image_enhancement_min_source_width: int = 32
+    image_enhancement_min_source_height: int = 64
+    image_enhancement_low_contrast_span: float = 48.0
+    image_enhancement_underexposed_luma: float = 65.0
+    image_enhancement_overexposed_luma: float = 210.0
+    image_enhancement_noise_sigma_threshold: float = 12.0
+    image_enhancement_blockiness_threshold: float = 1.65
+    image_enhancement_clahe_clip_limit: float = 2.0
+    image_enhancement_clahe_tile_grid_size: int = 8
+    image_enhancement_clahe_blend_strength: float = 0.70
+    image_enhancement_gamma_min: float = 0.65
+    image_enhancement_gamma_max: float = 1.55
+    image_enhancement_denoise_strength: float = 0.60
+    image_enhancement_sharpen_strength: float = 0.45
+    image_enhancement_min_ssim: float = 0.72
+    image_enhancement_max_mean_abs_diff: float = 38.0
+    image_enhancement_max_luma_shift: float = 45.0
+    image_enhancement_max_color_shift: float = 16.0
+    image_enhancement_max_noise_increase: float = 6.0
+    image_enhancement_max_clipping_increase: float = 0.08
+    image_enhancement_max_alternatives: int = 3
 
     # Geolocation
     gps_neighbourhood_frames: int = 6
-    gps_diagnostic_windows: list[int] = [15, 30, 60]
+    gps_diagnostic_windows: list[int] = [5, 6, 15, 30, 60]
     gps_cluster_radius_meters: float = 5.0
     gps_max_dispersion_meters: float = 15.0
+    gps_min_dominant_support_ratio: float = 0.45
+    gps_competing_ambiguity_margin: float = 0.15
+    gps_jump_threshold_meters: float = 12.0
+    gps_conflict_distance_meters: float = 3.0
+    gps_allow_cross_clip_window: bool = True
+    gps_cross_clip_max_gap_seconds: float = 5.0
 
     # Export settings
     excel_thumbnail_width: int = 160

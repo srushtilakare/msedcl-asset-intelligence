@@ -109,6 +109,7 @@ class _BaseUltralyticsDetectorAdapter(BaseDetectorAdapter):
     """Shared adapter base for Ultralytics YOLO and RT-DETR detection checkpoints."""
 
     _loader_name: str = "YOLO"
+    supports_iou_nms: bool = True
 
     def __init__(
         self,
@@ -126,10 +127,28 @@ class _BaseUltralyticsDetectorAdapter(BaseDetectorAdapter):
         self._backend_kind: str = spec.format
         self.active_runtime: str = "pytorch"
         self.resolved_weights_path: Path | None = None
+        self.last_effective_imgsz: int = imgsz_override or max(spec.input_width, spec.input_height)
         self.last_infer_timings: dict[str, float] = {
             "preprocess_s": 0.0,
             "inference_s": 0.0,
             "postprocess_s": 0.0,
+        }
+
+    def get_capabilities(self) -> dict[str, Any]:
+        return {
+            "architecture": self.spec.architecture,
+            "loader": self._loader_name,
+            "active_runtime": self.active_runtime,
+            "resolved_device": self.resolved_device,
+            "supports_conf_threshold": True,
+            "supports_imgsz": True,
+            "supports_max_det": True,
+            "supports_iou_nms": self.supports_iou_nms,
+            "supports_batch_inference": False,
+            "max_batch_size": 1,
+            "default_imgsz": self.imgsz_override or max(self.spec.input_width, self.spec.input_height),
+            "default_conf_threshold": self.spec.confidence_threshold,
+            "supported_devices": ["cpu", "cuda"],
         }
 
     def load(self) -> None:
@@ -222,6 +241,7 @@ class _BaseUltralyticsDetectorAdapter(BaseDetectorAdapter):
         conf_threshold: float | None = None,
         iou_threshold: float | None = None,
         imgsz: int | None = None,
+        max_det: int | None = None,
     ) -> list[RawDetection]:
         if not self._loaded:
             raise ModelLoadingError("Detector model is not loaded.")
@@ -231,17 +251,23 @@ class _BaseUltralyticsDetectorAdapter(BaseDetectorAdapter):
         conf = self.spec.confidence_threshold if conf_threshold is None else conf_threshold
         iou = self.spec.iou_threshold if iou_threshold is None else iou_threshold
         target_imgsz = imgsz or self.imgsz_override or max(self.spec.input_width, self.spec.input_height)
+        self.last_effective_imgsz = int(target_imgsz)
 
         if self._backend_kind == "ultralytics":
+            predict_kwargs: dict[str, Any] = {
+                "source": image_bgr,
+                "conf": conf,
+                "imgsz": target_imgsz,
+                "device": self.resolved_device,
+                "verbose": False,
+            }
+            if self.supports_iou_nms:
+                predict_kwargs["iou"] = iou
+            if max_det is not None:
+                predict_kwargs["max_det"] = int(max_det)
+
             t0 = time.perf_counter()
-            results = self._model.predict(
-                source=image_bgr,
-                conf=conf,
-                iou=iou,
-                imgsz=target_imgsz,
-                device=self.resolved_device,
-                verbose=False,
-            )
+            results = self._model.predict(**predict_kwargs)
             wall_s = max(0.0, time.perf_counter() - t0)
             native_names = getattr(self._model, "names", None) or {}
             detections: list[RawDetection] = []
@@ -298,6 +324,7 @@ class RTDETRDetectorAdapter(_BaseUltralyticsDetectorAdapter):
     """Adapter for Ultralytics RT-DETR detection checkpoints (.pt)."""
 
     _loader_name = "RTDETR"
+    supports_iou_nms = False
 
 
 class HierarchicalConvNeXtClassifierAdapter(BaseClassifierAdapter):

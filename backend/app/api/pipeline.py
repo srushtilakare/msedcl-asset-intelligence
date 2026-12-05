@@ -150,6 +150,16 @@ def _extract_job_config(payload: ProcessSurveyRequest) -> dict[str, Any]:
         "target_sampling_fps": payload.target_sampling_fps,
         "sampling_mode": payload.sampling_mode,
         "adaptive_boost_fps": payload.adaptive_boost_fps,
+        "adaptive_recovery_enabled": payload.adaptive_recovery_enabled,
+        "adaptive_sampling_profile": payload.adaptive_sampling_profile,
+        "adaptive_primary_fps": payload.adaptive_primary_fps,
+        "adaptive_recovery_fps": payload.adaptive_recovery_fps,
+        "adaptive_max_additional_budget_ratio": payload.adaptive_max_additional_budget_ratio,
+        "adaptive_max_recovery_window_seconds": payload.adaptive_max_recovery_window_seconds,
+        "adaptive_low_conf_threshold": payload.adaptive_low_conf_threshold,
+        "adaptive_empty_interval_seconds": payload.adaptive_empty_interval_seconds,
+        "adaptive_boundary_recovery_enabled": payload.adaptive_boundary_recovery_enabled,
+        "adaptive_max_inference_retries": payload.adaptive_max_inference_retries,
         "detection_runtime": payload.detection_runtime,
         "annotated_video_resolution": payload.annotated_video_resolution,
         "annotated_video_mode": payload.annotated_video_mode,
@@ -158,6 +168,23 @@ def _extract_job_config(payload: ProcessSurveyRequest) -> dict[str, Any]:
         "detection_confidence_threshold": payload.detection_confidence_threshold,
         "classification_confidence_threshold": payload.classification_confidence_threshold,
         "detection_image_size": payload.detection_image_size,
+        "detection_max_detections": payload.detection_max_detections,
+        "detection_batch_size": payload.detection_batch_size,
+        "high_res_recovery_enabled": payload.high_res_recovery_enabled,
+        "secondary_high_res_imgsz": payload.secondary_high_res_imgsz,
+        "tiled_inference_enabled": payload.tiled_inference_enabled,
+        "tile_width": payload.tile_width,
+        "tile_height": payload.tile_height,
+        "tile_overlap_x": payload.tile_overlap_x,
+        "tile_overlap_y": payload.tile_overlap_y,
+        "secondary_max_frames": payload.secondary_max_frames,
+        "secondary_max_model_calls": payload.secondary_max_model_calls,
+        "secondary_max_tiles_per_frame": payload.secondary_max_tiles_per_frame,
+        "tile_confidence_threshold": payload.tile_confidence_threshold,
+        "secondary_exploration_budget_ratio": payload.secondary_exploration_budget_ratio,
+        "secondary_low_conf_threshold": payload.secondary_low_conf_threshold,
+        "secondary_small_bbox_area_ratio": payload.secondary_small_bbox_area_ratio,
+        "secondary_empty_interval_seconds": payload.secondary_empty_interval_seconds,
         "crop_padding": payload.crop_padding,
         "max_duration_seconds": payload.max_duration_seconds,
         "max_frames": payload.max_frames,
@@ -168,10 +195,40 @@ def _extract_job_config(payload: ProcessSurveyRequest) -> dict[str, Any]:
         "sync_tolerance_ms": payload.sync_tolerance_ms,
         "gps_neighbourhood_frames": payload.gps_neighbourhood_frames,
         "gps_cluster_radius_meters": payload.gps_cluster_radius_meters,
+        "gps_jump_threshold_meters": payload.gps_jump_threshold_meters,
+        "gps_conflict_distance_meters": payload.gps_conflict_distance_meters,
         "top_view_min_suitability_score": payload.top_view_min_suitability_score,
+        "top_view_nadir_pitch_tolerance_deg": payload.top_view_nadir_pitch_tolerance_deg,
+        "top_view_max_alternatives": payload.top_view_max_alternatives,
+        "full_view_min_quality_score": payload.full_view_min_quality_score,
+        "full_view_max_alternatives": payload.full_view_max_alternatives,
+        "full_view_crop_padding": payload.full_view_crop_padding,
         "tracker_max_age_frames": payload.tracker_max_age_frames,
+        "tracker_max_age_seconds": payload.tracker_max_age_seconds,
         "tracker_iou_threshold": payload.tracker_iou_threshold,
+        "tracker_high_conf_threshold": payload.tracker_high_conf_threshold,
+        "tracker_low_conf_threshold": payload.tracker_low_conf_threshold,
+        "tracker_candidate_min_confidence": payload.tracker_candidate_min_confidence,
+        "tracklet_association_enabled": payload.tracklet_association_enabled,
+        "tracklet_cross_clip_enabled": payload.tracklet_cross_clip_enabled,
+        "tracklet_within_clip_max_gap_seconds": payload.tracklet_within_clip_max_gap_seconds,
+        "tracklet_cross_clip_max_gap_seconds": payload.tracklet_cross_clip_max_gap_seconds,
+        "tracklet_min_evidence_factors": payload.tracklet_min_evidence_factors,
+        "tracklet_auto_accept_threshold": payload.tracklet_auto_accept_threshold,
+        "tracklet_ambiguity_margin": payload.tracklet_ambiguity_margin,
+        "tracklet_use_appearance_descriptor": payload.tracklet_use_appearance_descriptor,
+        "conflict_safe_asset_grouping_enabled": payload.conflict_safe_asset_grouping_enabled,
+        "asset_grouping_auto_merge_enabled": payload.asset_grouping_auto_merge_enabled,
+        "asset_grouping_min_meaningful_evidence": payload.asset_grouping_min_meaningful_evidence,
+        "asset_grouping_auto_merge_threshold": payload.asset_grouping_auto_merge_threshold,
+        "asset_grouping_ambiguity_margin": payload.asset_grouping_ambiguity_margin,
+        "asset_grouping_retain_unconfirmed": payload.asset_grouping_retain_unconfirmed,
         "enable_optional_attributes": payload.enable_optional_attributes,
+        "image_enhancement_enabled": payload.image_enhancement_enabled,
+        "image_enhancement_profile": payload.image_enhancement_profile,
+        "classification_input_policy": payload.classification_input_policy,
+        "image_enhancement_max_operations": payload.image_enhancement_max_operations,
+        "image_enhancement_retain_artifacts": payload.image_enhancement_retain_artifacts,
     }
 
 
@@ -1205,6 +1262,8 @@ def list_survey_detections(
             for line in fh:
                 if line.strip():
                     rows.append(json.loads(line))
+    cov_path = det_dir / "detection_coverage_report.json"
+    cov_report = json.loads(cov_path.read_text(encoding="utf-8")) if cov_path.is_file() else None
     total = len(rows)
     start = (page - 1) * page_size
     return {
@@ -1212,7 +1271,17 @@ def list_survey_detections(
         "page": page,
         "page_size": page_size,
         "items": rows[start : start + page_size],
+        "coverage_report": cov_report,
     }
+
+
+@router.get("/surveys/{survey_id}/detection-coverage")
+def get_survey_detection_coverage(survey_id: str, db: DBSession):
+    _get_survey_or_404(db, survey_id)
+    cov_path = settings.processed_data_dir / survey_id / "detections" / "detection_coverage_report.json"
+    if not cov_path.is_file():
+        raise HTTPException(status_code=404, detail="Detection coverage report not found for this survey.")
+    return json.loads(cov_path.read_text(encoding="utf-8"))
 
 
 @router.get("/surveys/{survey_id}/tracks")
@@ -1865,7 +1934,7 @@ def get_asset_geolocation_context(
 @router.get("/assets/{asset_id}/images/{view_type}")
 def get_asset_evidence_image(
     asset_id: str,
-    view_type: Literal["top_view", "classification_view", "full_view", "material_view", "annotated_frame"],
+    view_type: Literal["top_view", "classification_view", "full_view", "enhanced_view", "material_view", "annotated_frame"],
     db: DBSession,
 ):
     asset = db.get(PhysicalAsset, asset_id)
@@ -1877,6 +1946,7 @@ def get_asset_evidence_image(
         "top_view": Path(asset.top_view_image_path) if asset.top_view_image_path else asset_dir / "top_view.jpg",
         "classification_view": Path(asset.classification_image_path) if asset.classification_image_path else asset_dir / "classification_view.jpg",
         "full_view": asset_dir / "full_view.jpg",
+        "enhanced_view": asset_dir / "enhanced_view.jpg",
         "material_view": asset_dir / "material_view.jpg",
         "annotated_frame": asset_dir / "annotated_frame.jpg",
     }

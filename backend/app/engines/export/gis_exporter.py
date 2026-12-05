@@ -37,6 +37,7 @@ CSV_FIELDS = [
     "source_frame_index",
     "global_frame_index",
     "recording_timestamp",
+    "association_status",
     "review_required",
     "review_reason",
     "detection_model_version",

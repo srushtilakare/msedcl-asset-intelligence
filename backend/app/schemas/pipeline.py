@@ -22,6 +22,16 @@ class ProcessSurveyRequest(BaseModel):
     target_sampling_fps: float | None = Field(default=None, ge=0.0, le=120.0)
     sampling_mode: Literal["fixed_fps", "all_frames", "adaptive_fps", "legacy_interval"] | None = None
     adaptive_boost_fps: float | None = Field(default=None, ge=0.5, le=30.0)
+    adaptive_recovery_enabled: bool | None = None
+    adaptive_sampling_profile: Literal["fast_testing", "balanced", "high_coverage"] | None = None
+    adaptive_primary_fps: float | None = Field(default=None, gt=0.0, le=120.0)
+    adaptive_recovery_fps: float | None = Field(default=None, gt=0.0, le=120.0)
+    adaptive_max_additional_budget_ratio: float | None = Field(default=None, ge=0.0, le=5.0)
+    adaptive_max_recovery_window_seconds: float | None = Field(default=None, gt=0.1, le=60.0)
+    adaptive_low_conf_threshold: float | None = Field(default=None, ge=0.0, le=1.0)
+    adaptive_empty_interval_seconds: float | None = Field(default=None, ge=0.2, le=120.0)
+    adaptive_boundary_recovery_enabled: bool | None = None
+    adaptive_max_inference_retries: int | None = Field(default=None, ge=0, le=5)
     detection_runtime: Literal["auto", "pytorch", "onnxruntime", "openvino"] | None = None
     annotated_video_resolution: Literal["720p", "1080p", "source"] | None = None
     annotated_video_mode: Literal["sampled_inference", "tracked_overlay"] | None = None
@@ -33,6 +43,23 @@ class ProcessSurveyRequest(BaseModel):
     detection_confidence_threshold: float | None = Field(default=None, ge=0.0, le=1.0)
     classification_confidence_threshold: float | None = Field(default=None, ge=0.0, le=1.0)
     detection_image_size: int | None = Field(default=None, ge=128)
+    detection_max_detections: int | None = Field(default=None, ge=1, le=1000)
+    detection_batch_size: int | None = Field(default=None, ge=1, le=64)
+    high_res_recovery_enabled: bool | None = None
+    secondary_high_res_imgsz: int | None = Field(default=None, ge=128, le=4096)
+    tiled_inference_enabled: bool | None = None
+    tile_width: int | None = Field(default=None, ge=64, le=4096)
+    tile_height: int | None = Field(default=None, ge=64, le=4096)
+    tile_overlap_x: float | None = Field(default=None, ge=0.0, lt=1.0)
+    tile_overlap_y: float | None = Field(default=None, ge=0.0, lt=1.0)
+    secondary_max_frames: int | None = Field(default=None, ge=0, le=10000)
+    secondary_max_model_calls: int | None = Field(default=None, ge=0, le=100000)
+    secondary_max_tiles_per_frame: int | None = Field(default=None, ge=1, le=256)
+    tile_confidence_threshold: float | None = Field(default=None, ge=0.0, le=1.0)
+    secondary_exploration_budget_ratio: float | None = Field(default=None, ge=0.0, le=1.0)
+    secondary_low_conf_threshold: float | None = Field(default=None, ge=0.0, le=1.0)
+    secondary_small_bbox_area_ratio: float | None = Field(default=None, gt=0.0, le=0.5)
+    secondary_empty_interval_seconds: float | None = Field(default=None, ge=0.2, le=120.0)
     crop_padding: float | None = Field(default=None, ge=0.0, le=0.5)
     max_duration_seconds: float | None = Field(default=None, ge=1.0)
     max_frames: int | None = Field(default=None, ge=1)
@@ -43,10 +70,40 @@ class ProcessSurveyRequest(BaseModel):
     sync_tolerance_ms: float | None = Field(default=None, ge=1.0)
     gps_neighbourhood_frames: int | None = Field(default=None, ge=1, le=120)
     gps_cluster_radius_meters: float | None = Field(default=None, ge=0.5)
+    gps_jump_threshold_meters: float | None = Field(default=None, gt=0.5, le=200.0)
+    gps_conflict_distance_meters: float | None = Field(default=None, gt=0.0, le=100.0)
     top_view_min_suitability_score: float | None = Field(default=None, ge=0.0, le=1.0)
+    top_view_nadir_pitch_tolerance_deg: float | None = Field(default=None, gt=0.0, le=45.0)
+    top_view_max_alternatives: int | None = Field(default=None, ge=0, le=10)
+    full_view_min_quality_score: float | None = Field(default=None, ge=0.0, le=1.0)
+    full_view_max_alternatives: int | None = Field(default=None, ge=0, le=10)
+    full_view_crop_padding: float | None = Field(default=None, ge=0.0, le=0.5)
     tracker_max_age_frames: int | None = Field(default=None, ge=1)
+    tracker_max_age_seconds: float | None = Field(default=None, gt=0.0, le=60.0)
     tracker_iou_threshold: float | None = Field(default=None, ge=0.05, le=0.95)
+    tracker_high_conf_threshold: float | None = Field(default=None, ge=0.05, le=1.0)
+    tracker_low_conf_threshold: float | None = Field(default=None, ge=0.0, le=1.0)
+    tracker_candidate_min_confidence: float | None = Field(default=None, ge=0.0, le=1.0)
+    tracklet_association_enabled: bool | None = None
+    tracklet_cross_clip_enabled: bool | None = None
+    tracklet_within_clip_max_gap_seconds: float | None = Field(default=None, gt=0.0, le=120.0)
+    tracklet_cross_clip_max_gap_seconds: float | None = Field(default=None, gt=0.0, le=120.0)
+    tracklet_min_evidence_factors: int | None = Field(default=None, ge=1, le=6)
+    tracklet_auto_accept_threshold: float | None = Field(default=None, ge=0.1, le=1.0)
+    tracklet_ambiguity_margin: float | None = Field(default=None, ge=0.0, le=0.5)
+    tracklet_use_appearance_descriptor: bool | None = None
+    conflict_safe_asset_grouping_enabled: bool | None = None
+    asset_grouping_auto_merge_enabled: bool | None = None
+    asset_grouping_min_meaningful_evidence: int | None = Field(default=None, ge=1, le=5)
+    asset_grouping_auto_merge_threshold: float | None = Field(default=None, ge=0.1, le=1.0)
+    asset_grouping_ambiguity_margin: float | None = Field(default=None, ge=0.0, le=0.5)
+    asset_grouping_retain_unconfirmed: bool | None = None
     enable_optional_attributes: bool | None = None
+    image_enhancement_enabled: bool | None = None
+    image_enhancement_profile: Literal["disabled", "fast", "balanced", "quality_priority"] | None = None
+    classification_input_policy: Literal["original_only", "enhanced_if_accepted", "benchmark_original_and_enhanced"] | None = None
+    image_enhancement_max_operations: int | None = Field(default=None, ge=1, le=5)
+    image_enhancement_retain_artifacts: bool | None = None
 
 
 class ManualReviewRequest(BaseModel):
@@ -81,11 +138,21 @@ class RuntimeSettingsUpdate(BaseModel):
     classification_min_confidence: float | None = Field(default=None, ge=0.0, le=1.0)
     gps_neighbourhood_frames: int | None = Field(default=None, ge=1, le=120)
     gps_cluster_radius_meters: float | None = Field(default=None, ge=0.5)
+    gps_jump_threshold_meters: float | None = Field(default=None, gt=0.5, le=200.0)
+    gps_conflict_distance_meters: float | None = Field(default=None, gt=0.0, le=100.0)
     top_view_min_suitability_score: float | None = Field(default=None, ge=0.0, le=1.0)
+    top_view_nadir_pitch_tolerance_deg: float | None = Field(default=None, gt=0.0, le=45.0)
+    top_view_max_alternatives: int | None = Field(default=None, ge=0, le=10)
+    full_view_min_quality_score: float | None = Field(default=None, ge=0.0, le=1.0)
+    full_view_max_alternatives: int | None = Field(default=None, ge=0, le=10)
+    full_view_crop_padding: float | None = Field(default=None, ge=0.0, le=0.5)
     excel_thumbnail_width: int | None = Field(default=None, ge=40, le=600)
     excel_thumbnail_height: int | None = Field(default=None, ge=40, le=600)
     excel_embed_thumbnails: bool | None = None
     enable_optional_attributes: bool | None = None
+    image_enhancement_enabled: bool | None = None
+    image_enhancement_profile: Literal["disabled", "fast", "balanced", "quality_priority"] | None = None
+    classification_input_policy: Literal["original_only", "enhanced_if_accepted", "benchmark_original_and_enhanced"] | None = None
 
 
 class StageResultResponse(BaseModel):
