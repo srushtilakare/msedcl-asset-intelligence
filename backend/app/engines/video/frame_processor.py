@@ -151,19 +151,27 @@ def compute_sampled_indices_from_timestamps(
 
     if sampling_mode in {"fixed_fps", "adaptive_fps"} and target_sampling_fps and target_sampling_fps > 0:
         period_ms = 1000.0 / float(target_sampling_fps)
+        base_pts_ms: float | None = None
+        step_k = 0
         next_target_ms: float | None = None
         for rec in frame_records:
             pts_ms = float(rec.get("global_pts_ms", 0.0))
             if max_pts_ms is not None and selected and pts_ms > max_pts_ms:
                 break
-            if next_target_ms is None:
+            if base_pts_ms is None:
+                base_pts_ms = pts_ms
                 next_target_ms = pts_ms
-            if pts_ms + 1e-3 >= next_target_ms:
+            if pts_ms + 1e-3 >= (next_target_ms if next_target_ms is not None else pts_ms):
                 selected.append(int(rec["global_frame_index"]))
                 if max_frames is not None and len(selected) >= max_frames:
                     break
-                while next_target_ms <= pts_ms + 1e-3:
-                    next_target_ms += period_ms
+                if sampling_mode == "fixed_fps":
+                    while base_pts_ms + step_k * period_ms <= pts_ms + 1e-3:
+                        step_k += 1
+                    next_target_ms = base_pts_ms + step_k * period_ms
+                else:
+                    while (next_target_ms or 0.0) <= pts_ms + 1e-3:
+                        next_target_ms = (next_target_ms or 0.0) + period_ms
         return selected
 
     interval = max(1, int(sample_interval or 1))
@@ -258,28 +266,44 @@ def _should_select_frame(
     sampling_mode: str,
     interval: int,
     target_sampling_fps: float | None,
-    next_target_pts_ms: float | None,
+    sampling_state: dict[str, float | int | None] | float | None,
     adaptive_controller: AdaptiveSamplingController | None,
-) -> tuple[bool, float | None]:
-    """Decide whether to decode & infer the current frame, returning (selected, next_target_pts_ms)."""
+) -> tuple[bool, dict[str, float | int | None] | float | None]:
+    """Decide whether to decode & infer the current frame without accumulated sampling drift."""
     if sampling_mode == "all_frames":
-        return True, next_target_pts_ms
+        return True, sampling_state
 
     if sampling_mode in {"fixed_fps", "adaptive_fps"} and target_sampling_fps and target_sampling_fps > 0:
-        target = pts_ms if next_target_pts_ms is None else next_target_pts_ms
-        if pts_ms + 1e-3 >= target:
-            step_ms = (
-                adaptive_controller.current_step_ms(pts_ms)
-                if (sampling_mode == "adaptive_fps" and adaptive_controller is not None)
-                else (1000.0 / float(target_sampling_fps))
-            )
-            nxt = target
-            while nxt <= pts_ms + 1e-3:
-                nxt += step_ms
-            return True, nxt
-        return False, target
+        if isinstance(sampling_state, dict):
+            base_pts = sampling_state.get("base_pts_ms")
+            step_k = int(sampling_state.get("step_k") or 0)
+            target = sampling_state.get("next_target_ms")
+        else:
+            base_pts = None
+            step_k = 0
+            target = sampling_state
 
-    return (global_idx % interval == 0), next_target_pts_ms
+        if base_pts is None:
+            base_pts = pts_ms
+        if target is None:
+            target = pts_ms
+
+        if pts_ms + 1e-3 >= float(target):
+            if sampling_mode == "adaptive_fps" and adaptive_controller is not None:
+                step_ms = adaptive_controller.current_step_ms(pts_ms)
+                nxt = float(target)
+                while nxt <= pts_ms + 1e-3:
+                    nxt += step_ms
+                return True, {"base_pts_ms": float(base_pts), "step_k": step_k + 1, "next_target_ms": nxt}
+
+            period_ms = 1000.0 / float(target_sampling_fps)
+            while float(base_pts) + step_k * period_ms <= pts_ms + 1e-3:
+                step_k += 1
+            nxt = float(base_pts) + step_k * period_ms
+            return True, {"base_pts_ms": float(base_pts), "step_k": step_k, "next_target_ms": nxt}
+        return False, {"base_pts_ms": float(base_pts), "step_k": step_k, "next_target_ms": float(target)}
+
+    return (global_idx % interval == 0), sampling_state
 
 
 def iter_session_frames(
@@ -333,7 +357,17 @@ def iter_session_frames(
                     break
 
                 t_sel0 = time.perf_counter()
-                rec = global_map.get(frame_idx, {})
+                rec = global_map.get(frame_idx)
+                if rec is None:
+                    rec = {
+                        "global_frame_index": frame_idx,
+                        "source_frame_index": frame_idx,
+                        "source_video": str(merged_video),
+                        "source_clip_index": 1,
+                        "global_pts_ms": 0.0,
+                        "global_playback_timestamp": "00:00:00.000",
+                        "telemetry_missing_from_mapping": True,
+                    }
                 pts_ms = float(rec.get("global_pts_ms", 0.0))
                 if max_pts_ms is not None and yielded_count > 0 and pts_ms > max_pts_ms:
                     _record_prof("frame_selection_s", time.perf_counter() - t_sel0)
@@ -408,6 +442,7 @@ def iter_session_frames(
         start_global = int(clip.get("start_frame_index", global_counter))
         clip_fps = parse_fps_string(clip.get("r_frame_rate")) or 30.0
         clip_start_ms = float(clip.get("start_offset_ms", 0.0))
+        missing_mapping_warned = False
 
         cap = cv2.VideoCapture(v_path)
         if not cap.isOpened():
@@ -422,11 +457,31 @@ def iter_session_frames(
                     return
 
                 t_sel0 = time.perf_counter()
-                rec = clip_map.get((v_path, src_idx), {})
-                global_idx = int(rec.get("global_frame_index", start_global + src_idx))
-                pts_ms = float(
-                    rec.get("global_pts_ms", clip_start_ms + (src_idx * 1000.0 / clip_fps))
-                )
+                rec = clip_map.get((v_path, src_idx))
+                if rec is None:
+                    if not missing_mapping_warned:
+                        logger.warning(
+                            "Frame (%s, %d) absent from frame_mapping.jsonl; using fallback timestamp.",
+                            Path(v_path).name,
+                            src_idx,
+                        )
+                        missing_mapping_warned = True
+                    global_idx = start_global + src_idx
+                    pts_ms = clip_start_ms + (src_idx * 1000.0 / clip_fps)
+                    rec = {
+                        "global_frame_index": global_idx,
+                        "source_frame_index": src_idx,
+                        "source_video": v_path,
+                        "source_clip_index": clip_idx,
+                        "global_pts_ms": round(pts_ms, 3),
+                        "global_playback_timestamp": "00:00:00.000",
+                        "telemetry_missing_from_mapping": True,
+                    }
+                else:
+                    global_idx = int(rec.get("global_frame_index", start_global + src_idx))
+                    pts_ms = float(
+                        rec.get("global_pts_ms", clip_start_ms + (src_idx * 1000.0 / clip_fps))
+                    )
                 if max_pts_ms is not None and yielded_count > 0 and pts_ms > max_pts_ms:
                     _record_prof("frame_selection_s", time.perf_counter() - t_sel0)
                     return

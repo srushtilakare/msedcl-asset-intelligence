@@ -563,7 +563,7 @@ def scan_survey_input(survey_id: str, db: DBSession):
     manifest_path = settings.processed_data_dir / survey_id / "manifests" / "input_manifest.json"
     save_input_manifest(report, manifest_path)
     repo.save_source_files_and_pairs(db, survey_id, report)
-    return _enrich_input_report_with_metadata(survey_id, report)
+    return _enrich_input_report_with_metadata(survey_id, report, include_sessions=False)
 
 
 @router.get("/surveys/{survey_id}/input-validation")
@@ -573,30 +573,51 @@ def get_survey_input_validation(survey_id: str, db: DBSession):
     if not manifest_path.is_file():
         raise HTTPException(status_code=404, detail="Input validation manifest not found. Run scan first.")
     report = json.loads(manifest_path.read_text(encoding="utf-8"))
-    return _enrich_input_report_with_metadata(survey_id, report)
+    return _enrich_input_report_with_metadata(survey_id, report, include_sessions=False)
 
 
-def _enrich_input_report_with_metadata(survey_id: str, report: dict[str, Any]) -> dict[str, Any]:
+def _enrich_input_report_with_metadata(
+    survey_id: str,
+    report: dict[str, Any],
+    include_sessions: bool = True,
+) -> dict[str, Any]:
     meta_path = settings.processed_data_dir / survey_id / "manifests" / "metadata_summary.json"
-    if not meta_path.is_file():
-        return report
-    meta_raw = json.loads(meta_path.read_text(encoding="utf-8"))
-    videos_meta = meta_raw.get("videos") or {}
-    srt_reps = meta_raw.get("srt_reports") or {}
-    for pair in report.get("pairs") or []:
-        vp = str(Path(pair["video_path"]).resolve())
-        sp = str(Path(pair["srt_path"]).resolve())
-        vm = videos_meta.get(vp)
-        sr = srt_reps.get(sp)
-        if vm:
-            pair["duration_seconds"] = vm.get("duration_seconds")
-            pair["resolution"] = vm.get("resolution")
-            pair["fps"] = vm.get("r_frame_rate")
-            pair["frame_count"] = vm.get("frame_count")
-            pair["codec_name"] = vm.get("codec_name")
-        if sr:
-            pair["srt_entry_count"] = sr.get("valid_entries")
-            pair["srt_status"] = sr.get("status")
+    if meta_path.is_file():
+        meta_raw = json.loads(meta_path.read_text(encoding="utf-8"))
+        videos_meta = meta_raw.get("videos") or {}
+        srt_reps = meta_raw.get("srt_reports") or {}
+        for pair in report.get("pairs") or []:
+            vp = str(Path(pair["video_path"]).resolve())
+            sp = str(Path(pair["srt_path"]).resolve())
+            vm = videos_meta.get(vp)
+            sr = srt_reps.get(sp)
+            if vm:
+                pair["duration_seconds"] = vm.get("duration_seconds")
+                pair["resolution"] = vm.get("resolution")
+                pair["fps"] = vm.get("r_frame_rate")
+                pair["frame_count"] = vm.get("frame_count")
+                pair["codec_name"] = vm.get("codec_name")
+            if sr:
+                pair["srt_entry_count"] = sr.get("valid_entries")
+                pair["srt_status"] = sr.get("status")
+
+    if include_sessions:
+        sm_path = settings.processed_data_dir / survey_id / "manifests" / "session_manifest.json"
+        if sm_path.is_file():
+            sm = json.loads(sm_path.read_text(encoding="utf-8"))
+            report["detected_sessions"] = sm.get("sessions") or []
+            report["session_validation_summary"] = sm.get("summary")
+            if sm.get("chronology_issues"):
+                report["chronology_issues"] = sm.get("chronology_issues")
+            pv_by_video = {
+                str(Path(pv["video_path"]).resolve()): pv
+                for pv in (sm.get("pair_validations") or [])
+                if pv.get("video_path")
+            }
+            for pair in report.get("pairs") or []:
+                vp = str(Path(pair["video_path"]).resolve())
+                if vp in pv_by_video:
+                    pair["pair_validation"] = pv_by_video[vp]
     return report
 
 
@@ -916,6 +937,12 @@ def list_survey_sessions(survey_id: str, db: DBSession):
             if srt_rep_path.is_file()
             else None
         )
+        if sess["merge_report"] is not None and sess["srt_merge_report"] is not None:
+            sess["merge_report"].setdefault(
+                "master_srt_entry_count",
+                sess["srt_merge_report"].get("master_srt_entry_count")
+                or sess["srt_merge_report"].get("total_entries"),
+            )
         sess["sync_report"] = (
             json.loads(sync_rep_path.read_text(encoding="utf-8"))
             if sync_rep_path.is_file()

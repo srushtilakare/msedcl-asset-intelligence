@@ -67,7 +67,7 @@ from backend.app.engines.video.frame_processor import (
     resolve_session_source_fps,
 )
 from backend.app.engines.video.merger import merge_session_videos
-from backend.app.engines.video.metadata import VideoMetadata, extract_video_metadata
+from backend.app.engines.video.metadata import VideoMetadata, VideoMetadataError, extract_video_metadata
 from backend.app.engines.video.session_validator import validate_and_group_sessions
 from backend.app.repositories import pipeline_repository as repo
 from backend.app.workers.live_preview import live_inference_store
@@ -642,13 +642,30 @@ class PipelineOrchestrator:
             state["input_manifest"] = manifest
 
             issues = manifest.get("issues") or {}
-            for issue_key in ("missing_srt", "missing_video", "duplicates", "ambiguous_matches", "empty_files", "unreadable_files"):
+            for issue_key in (
+                "missing_srt",
+                "missing_video",
+                "duplicates",
+                "ambiguous_matches",
+                "empty_files",
+                "unreadable_files",
+                "duplicate_recording_stems",
+                "timestamp_conflicts",
+            ):
                 items = issues.get(issue_key) or []
                 if items:
+                    is_blocking = issue_key in {
+                        "missing_srt",
+                        "missing_video",
+                        "duplicates",
+                        "ambiguous_matches",
+                        "empty_files",
+                        "unreadable_files",
+                    }
                     quality_issues.append(
                         {
                             "category": "input_scan",
-                            "severity": "error" if manifest["status"] == "invalid" else "warning",
+                            "severity": "error" if is_blocking else "warning",
                             "source": run.source_folder,
                             "message": f"{issue_key}: {len(items)} issue(s) found.",
                             "details": items,
@@ -656,16 +673,21 @@ class PipelineOrchestrator:
                     )
 
             if manifest["status"] == "invalid" or not manifest.get("pairs"):
+                reasons = "; ".join(manifest.get("decision_reasons") or [])
                 raise RuntimeError(
-                    f"Input validation failed (status={manifest['status']}, matched_pairs={len(manifest.get('pairs') or [])})."
+                    f"Input validation failed (status={manifest['status']}, matched_pairs={len(manifest.get('pairs') or [])}). {reasons}".strip()
                 )
 
             repo.save_source_files_and_pairs(self.db, run.id, manifest)
+            scan_warnings = [
+                w.get("message", str(w)) if isinstance(w, dict) else str(w)
+                for w in (manifest.get("warnings") or [])
+            ]
             return (
                 {"source_folder": run.source_folder},
                 {"input_manifest": str(manifest_path)},
                 manifest["summary"],
-                [],
+                scan_warnings,
             )
 
         if stage_name == "metadata_and_srt":
@@ -674,12 +696,55 @@ class PipelineOrchestrator:
             s_entries_map: dict[str, list[SrtEntry]] = {}
             s_reports_map: dict[str, SrtParseReport] = {}
             warns: list[str] = []
+            blocking_read_errors: list[str] = []
 
             for pair in manifest["pairs"]:
                 v_path = str(Path(pair["video_path"]).resolve())
                 s_path = str(Path(pair["srt_path"]).resolve())
-                meta = extract_video_metadata(v_path)
-                entries, rep = parse_srt_file(s_path)
+                try:
+                    meta = extract_video_metadata(v_path)
+                except (VideoMetadataError, OSError) as exc:
+                    err_msg = f"{Path(v_path).name}: {exc}"
+                    blocking_read_errors.append(err_msg)
+                    meta = VideoMetadata(
+                        filename=Path(v_path).name,
+                        source_path=v_path,
+                        file_size_bytes=Path(v_path).stat().st_size if Path(v_path).exists() else 0,
+                        is_readable=False,
+                        warnings=[str(exc)],
+                    )
+                    quality_issues.append(
+                        {
+                            "category": "video_metadata",
+                            "severity": "error",
+                            "source": v_path,
+                            "message": err_msg,
+                        }
+                    )
+
+                try:
+                    entries, rep = parse_srt_file(s_path)
+                except OSError as exc:
+                    err_msg = f"{Path(s_path).name}: {exc}"
+                    blocking_read_errors.append(err_msg)
+                    entries = []
+                    rep = SrtParseReport(
+                        srt_path=s_path,
+                        status="invalid",
+                        total_blocks=0,
+                        valid_entries=0,
+                        malformed_entries=0,
+                        warnings=[str(exc)],
+                    )
+                    quality_issues.append(
+                        {
+                            "category": "srt_validation",
+                            "severity": "error",
+                            "source": s_path,
+                            "message": err_msg,
+                        }
+                    )
+
                 v_map[v_path] = meta
                 s_entries_map[s_path] = entries
                 s_reports_map[s_path] = rep
@@ -690,7 +755,7 @@ class PipelineOrchestrator:
                     quality_issues.append(
                         {
                             "category": "srt_validation",
-                            "severity": "warning",
+                            "severity": "error" if rep.status == "invalid" else "warning",
                             "source": s_path,
                             "message": f"SRT status {rep.status}",
                             "details": rep.to_dict(),
@@ -712,6 +777,11 @@ class PipelineOrchestrator:
                 ),
                 encoding="utf-8",
             )
+            if blocking_read_errors:
+                raise RuntimeError(
+                    "Metadata/SRT inspection failed for one or more pairs: "
+                    + "; ".join(blocking_read_errors)
+                )
             return (
                 {"pairs_count": len(manifest["pairs"])},
                 {"metadata_summary": str(meta_out)},
@@ -734,6 +804,27 @@ class PipelineOrchestrator:
             sm_path.write_text(json.dumps(session_manifest, indent=2), encoding="utf-8")
             state["session_manifest"] = session_manifest
 
+            for b_err in session_manifest.get("blocking_errors") or []:
+                quality_issues.append(
+                    {
+                        "category": "session_validation",
+                        "severity": "error",
+                        "source": b_err.get("clip") or run.source_folder,
+                        "message": b_err.get("message", "Blocking validation error."),
+                        "details": b_err,
+                    }
+                )
+            for nb_warn in session_manifest.get("non_blocking_warnings") or []:
+                quality_issues.append(
+                    {
+                        "category": "session_validation",
+                        "severity": "warning",
+                        "source": nb_warn.get("clip") or run.source_folder,
+                        "message": nb_warn.get("message", "Validation warning."),
+                        "details": nb_warn,
+                    }
+                )
+
             pair_recs = {
                 p.pair_index: p
                 for p in self.db.scalars(
@@ -743,10 +834,17 @@ class PipelineOrchestrator:
             state["session_db_records"] = repo.save_recording_sessions(
                 self.db, run.id, session_manifest, pair_recs
             )
+            if session_manifest.get("status") == "invalid" or session_manifest.get("blocking_errors"):
+                err_msgs = "; ".join(
+                    e.get("message", "Blocking validation error.")
+                    for e in (session_manifest.get("blocking_errors") or [])
+                )
+                raise RuntimeError(f"Pair/session validation failed: {err_msgs or 'invalid session manifest'}")
+
             return (
                 {"pairs_count": len(manifest["pairs"])},
                 {"session_manifest": str(sm_path)},
-                {"session_count": session_manifest["session_count"]},
+                session_manifest.get("summary") or {"session_count": session_manifest["session_count"]},
                 session_manifest.get("warnings") or [],
             )
 
@@ -764,9 +862,20 @@ class PipelineOrchestrator:
                     output_dir=s_dir,
                     fallback_strategy=eff_cfg["video_merge_fallback_strategy"],
                     logical_merge_only=eff_logical,
+                    verify_packets=probe_packets,
                 )
                 merge_reports[sid] = m_rep
                 warns.extend(m_rep.get("warnings") or [])
+                if m_rep.get("discrepancies"):
+                    quality_issues.append(
+                        {
+                            "category": "video_merge",
+                            "severity": "warning",
+                            "source": sid,
+                            "message": f"Merge verification reported {len(m_rep['discrepancies'])} discrepancy(ies).",
+                            "details": m_rep.get("discrepancies"),
+                        }
+                    )
                 db_sess = state["session_db_records"].get(sid)
                 if db_sess is not None:
                     repo.update_session_artifacts(
@@ -779,7 +888,12 @@ class PipelineOrchestrator:
             return (
                 {"sessions": [s["session_id"] for s in session_manifest["sessions"]]},
                 {sid: r.get("merged_video_path") or "logical_only" for sid, r in merge_reports.items()},
-                {"sessions_merged": len(merge_reports)},
+                {
+                    "sessions_merged": len(merge_reports),
+                    "verification_statuses": {
+                        sid: r.get("verification_status", "unknown") for sid, r in merge_reports.items()
+                    },
+                },
                 warns,
             )
 
@@ -798,6 +912,7 @@ class PipelineOrchestrator:
                     state["srt_entries_map"],
                     m_rep,
                     output_dir=s_dir,
+                    srt_reports_map=state.get("srt_reports_map"),
                 )
                 sync_rep = synchronize_session(
                     sess,
@@ -811,17 +926,54 @@ class PipelineOrchestrator:
                 master_reports[sid] = srt_rep
                 sync_reports[sid] = sync_rep
                 warns.extend(srt_rep.get("warnings") or [])
-                if sync_rep.get("unmatched_frames", 0) > 0 or sync_rep.get("missing_coordinate_frames", 0) > 0:
+                warns.extend(sync_rep.get("warnings") or [])
+                warns.extend(sync_rep.get("limitations") or [])
+                if (
+                    srt_rep.get("missing_gps_entries", 0) > 0
+                    or srt_rep.get("invalid_coordinate_entries", 0) > 0
+                    or srt_rep.get("malformed_entries_in_sources", 0) > 0
+                ):
                     quality_issues.append(
                         {
-                            "category": "synchronization",
+                            "category": "master_srt",
                             "severity": "warning",
                             "source": sid,
                             "message": (
-                                f"Unmatched frames={sync_rep['unmatched_frames']}, "
-                                f"missing coords={sync_rep['missing_coordinate_frames']}"
+                                f"Master SRT telemetry notes: missing_gps={srt_rep.get('missing_gps_entries', 0)}, "
+                                f"invalid_coords={srt_rep.get('invalid_coordinate_entries', 0)}, "
+                                f"malformed_source_blocks={srt_rep.get('malformed_entries_in_sources', 0)}"
                             ),
-                            "details": sync_rep,
+                            "details": {
+                                "missing_gps_entries": srt_rep.get("missing_gps_entries", 0),
+                                "invalid_coordinate_entries": srt_rep.get("invalid_coordinate_entries", 0),
+                                "malformed_entries_in_sources": srt_rep.get("malformed_entries_in_sources", 0),
+                            },
+                        }
+                    )
+                if (
+                    sync_rep.get("unmatched_frames", 0) > 0
+                    or sync_rep.get("missing_coordinate_frames", 0) > 0
+                    or sync_rep.get("ambiguous_matches", 0) > 0
+                    or sync_rep.get("verification_status") in {"estimated", "requires_review", "failed"}
+                ):
+                    quality_issues.append(
+                        {
+                            "category": "synchronization",
+                            "severity": "error" if sync_rep.get("verification_status") == "failed" else "warning",
+                            "source": sid,
+                            "message": (
+                                f"Sync status={sync_rep.get('verification_status')}: "
+                                f"unmatched={sync_rep['unmatched_frames']}, "
+                                f"missing_coords={sync_rep['missing_coordinate_frames']}, "
+                                f"ambiguous={sync_rep.get('ambiguous_matches', 0)}"
+                            ),
+                            "details": {
+                                "verification_status": sync_rep.get("verification_status"),
+                                "unmatched_frames": sync_rep.get("unmatched_frames"),
+                                "missing_coordinate_frames": sync_rep.get("missing_coordinate_frames"),
+                                "ambiguous_matches": sync_rep.get("ambiguous_matches", 0),
+                                "limitations": sync_rep.get("limitations"),
+                            },
                         }
                     )
                 db_sess = state["session_db_records"].get(sid)
@@ -843,8 +995,12 @@ class PipelineOrchestrator:
                 {
                     "total_video_frames": sum(r["total_video_frames"] for r in sync_reports.values()),
                     "matched_frames": sum(r["matched_frames"] for r in sync_reports.values()),
+                    "ambiguous_matches": sum(r.get("ambiguous_matches", 0) for r in sync_reports.values()),
+                    "verification_statuses": {
+                        sid: r.get("verification_status") for sid, r in sync_reports.items()
+                    },
                 },
-                warns,
+                list(dict.fromkeys(warns)),
             )
 
         if stage_name == "model_availability_check":

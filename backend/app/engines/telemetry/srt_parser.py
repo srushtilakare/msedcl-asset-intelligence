@@ -98,6 +98,14 @@ class SrtParseReport:
     end_latitude: float | None = None
     end_longitude: float | None = None
     warnings: list[str] = field(default_factory=list)
+    inverted_timecode_entries: list[dict] = field(default_factory=list)
+    out_of_order_recording_timestamps: list[dict] = field(default_factory=list)
+    missing_recording_timestamp_count: int = 0
+    valid_coordinate_count: int = 0
+    min_start_ms: int | None = None
+    max_end_ms: int | None = None
+    max_frame_cnt: int | None = None
+    srt_duration_seconds: float | None = None
 
     def to_dict(self) -> dict:
         return asdict(self)
@@ -290,6 +298,55 @@ def iter_parse_srt(srt_path: str | Path) -> Iterator[tuple[SrtEntry | None, str 
             yield _parse_block(block_lines, block_num)
 
 
+def _parse_iso_datetime(ts: str | None) -> datetime | None:
+    if not ts:
+        return None
+    try:
+        return datetime.fromisoformat(ts.rstrip("Z")).replace(tzinfo=None)
+    except ValueError:
+        return None
+
+
+def peek_srt_recording_metadata(
+    srt_path: str | Path,
+    max_blocks: int = 20,
+) -> dict:
+    """Quickly inspect initial SRT blocks for readability and first recording timestamp."""
+    gen = None
+    blocks_seen = 0
+    has_valid_entry = False
+    first_ts: str | None = None
+    try:
+        gen = iter_parse_srt(srt_path)
+        for entry, err in gen:
+            if entry is None and err is None:
+                continue
+            blocks_seen += 1
+            if entry is not None:
+                has_valid_entry = True
+                if entry.recording_timestamp and first_ts is None:
+                    first_ts = entry.recording_timestamp
+                    break
+            if blocks_seen >= max_blocks:
+                break
+        return {
+            "readable": True,
+            "error": None,
+            "has_valid_entry": has_valid_entry,
+            "first_recording_timestamp": first_ts,
+        }
+    except OSError as exc:
+        return {
+            "readable": False,
+            "error": str(exc),
+            "has_valid_entry": False,
+            "first_recording_timestamp": None,
+        }
+    finally:
+        if gen is not None:
+            gen.close()
+
+
 def parse_srt_file(
     srt_path: str | Path,
     unexpected_gap_ms: float | None = None,
@@ -308,6 +365,8 @@ def parse_srt_file(
     seen_frame_indices: set[int] = set()
     dup_frame_indices: list[int] = []
     out_of_order: list[dict] = []
+    inverted_timecodes: list[dict] = []
+    out_of_order_rec_ts: list[dict] = []
     unexpected_gaps: list[dict] = []
     warnings: list[str] = []
 
@@ -315,8 +374,15 @@ def parse_srt_file(
     malformed_count = 0
     missing_telemetry_count = 0
     invalid_coord_count = 0
+    valid_coord_count = 0
+    missing_rec_ts_count = 0
     has_orientation = False
+    min_start_ms: int | None = None
+    max_end_ms: int | None = None
+    max_frame_cnt: int | None = None
     prev_entry: SrtEntry | None = None
+    prev_rec_entry: SrtEntry | None = None
+    prev_rec_dt: datetime | None = None
 
     for entry, err in iter_parse_srt(path):
         if entry is None and err is None:
@@ -337,11 +403,46 @@ def parse_srt_file(
             if entry.frame_count in seen_frame_indices:
                 dup_frame_indices.append(entry.frame_count)
             seen_frame_indices.add(entry.frame_count)
+            if max_frame_cnt is None or entry.frame_count > max_frame_cnt:
+                max_frame_cnt = entry.frame_count
+
+        if entry.end_ms < entry.start_ms:
+            inverted_timecodes.append(
+                {
+                    "subtitle_index": entry.subtitle_index,
+                    "start_ms": entry.start_ms,
+                    "end_ms": entry.end_ms,
+                }
+            )
+
+        if min_start_ms is None or entry.start_ms < min_start_ms:
+            min_start_ms = entry.start_ms
+        if max_end_ms is None or entry.end_ms > max_end_ms:
+            max_end_ms = entry.end_ms
 
         if entry.latitude is None or entry.longitude is None:
             missing_telemetry_count += 1
         elif not entry.coordinate_valid:
             invalid_coord_count += 1
+        else:
+            valid_coord_count += 1
+
+        if entry.recording_timestamp is None:
+            missing_rec_ts_count += 1
+        else:
+            cur_rec_dt = _parse_iso_datetime(entry.recording_timestamp)
+            if cur_rec_dt is not None:
+                if prev_rec_dt is not None and prev_rec_entry is not None and cur_rec_dt < prev_rec_dt:
+                    out_of_order_rec_ts.append(
+                        {
+                            "previous_index": prev_rec_entry.subtitle_index,
+                            "previous_recording_timestamp": prev_rec_entry.recording_timestamp,
+                            "current_index": entry.subtitle_index,
+                            "current_recording_timestamp": entry.recording_timestamp,
+                        }
+                    )
+                prev_rec_dt = cur_rec_dt
+                prev_rec_entry = entry
 
         if entry.camera_orientation:
             has_orientation = True
@@ -374,13 +475,38 @@ def parse_srt_file(
     first_ts = next((e.recording_timestamp for e in entries if e.recording_timestamp), None)
     last_ts = next((e.recording_timestamp for e in reversed(entries) if e.recording_timestamp), None)
 
+    if inverted_timecodes:
+        warnings.append(f"{len(inverted_timecodes)} SRT entry/entries have end timestamp before start timestamp.")
+    if out_of_order:
+        warnings.append(f"{len(out_of_order)} SRT playback timestamp(s) are out of order.")
+    if out_of_order_rec_ts:
+        warnings.append(f"{len(out_of_order_rec_ts)} SRT recording timestamp(s) move backwards.")
+    if dup_sub_indices:
+        warnings.append(f"Duplicate subtitle indices detected: {sorted(set(dup_sub_indices))[:10]}.")
+    if missing_telemetry_count:
+        warnings.append(f"{missing_telemetry_count} SRT entry/entries missing GPS coordinates.")
+    if invalid_coord_count:
+        warnings.append(f"{invalid_coord_count} SRT entry/entries have out-of-range/invalid GPS coordinates.")
+    if entries and valid_coord_count == 0:
+        warnings.append("SRT file contains no valid GPS coordinates.")
+
     if not entries:
         status = "invalid"
         warnings.append("SRT file contains no valid telemetry entries.")
-    elif malformed_count or out_of_order or dup_sub_indices or invalid_coord_count:
+    elif (
+        malformed_count
+        or out_of_order
+        or dup_sub_indices
+        or invalid_coord_count
+        or inverted_timecodes
+        or out_of_order_rec_ts
+        or missing_telemetry_count
+    ):
         status = "requires_review"
     else:
         status = "valid"
+
+    srt_duration_seconds = round(max_end_ms / 1000.0, 3) if max_end_ms is not None else None
 
     report = SrtParseReport(
         srt_path=str(path),
@@ -402,5 +528,13 @@ def parse_srt_file(
         end_latitude=last_valid.latitude if last_valid else None,
         end_longitude=last_valid.longitude if last_valid else None,
         warnings=warnings,
+        inverted_timecode_entries=inverted_timecodes,
+        out_of_order_recording_timestamps=out_of_order_rec_ts,
+        missing_recording_timestamp_count=missing_rec_ts_count,
+        valid_coordinate_count=valid_coord_count,
+        min_start_ms=min_start_ms,
+        max_end_ms=max_end_ms,
+        max_frame_cnt=max_frame_cnt,
+        srt_duration_seconds=srt_duration_seconds,
     )
     return entries, report

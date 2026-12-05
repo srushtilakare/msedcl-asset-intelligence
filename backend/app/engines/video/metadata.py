@@ -52,6 +52,7 @@ class VideoMetadata:
     is_vfr: bool = False
     encoder: str | None = None
     warnings: list[str] = field(default_factory=list)
+    is_readable: bool = True
 
     def to_dict(self) -> dict:
         return asdict(self)
@@ -200,6 +201,9 @@ def extract_video_metadata(
     r_fps = parse_rational(r_fps_str)
     avg_fps = parse_rational(avg_fps_str)
 
+    if (r_fps is None or r_fps <= 0) and (avg_fps is None or avg_fps <= 0):
+        warnings.append("Video frame rate (FPS) is missing or non-positive.")
+
     is_vfr = False
     if r_fps is not None and avg_fps is not None and abs(r_fps - avg_fps) > 0.05:
         is_vfr = True
@@ -212,6 +216,8 @@ def extract_video_metadata(
         duration = _safe_float(fmt.get("duration"))
     if duration is None:
         warnings.append("Video duration missing from FFprobe metadata.")
+    elif duration <= 0:
+        warnings.append(f"Video duration is non-positive ({duration}s).")
 
     nb_frames = _safe_int(primary_video.get("nb_frames"))
     frame_count_estimated = False
@@ -223,6 +229,8 @@ def extract_video_metadata(
             warnings.append("Frame count estimated from duration and frame rate.")
         else:
             warnings.append("Frame count unavailable in metadata.")
+    elif nb_frames <= 0:
+        warnings.append("Video frame count is zero.")
 
     creation_time = video_tags.get("creation_time") or fmt_tags.get("creation_time")
     if creation_time is None:
