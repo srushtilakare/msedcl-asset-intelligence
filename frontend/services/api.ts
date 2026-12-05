@@ -53,3 +53,15 @@ export async function apiRequest<T>(
 export function buildApiUrl(path: string): string {
   return `${getApiBaseUrl()}${path.startsWith("/") ? path : `/${path}`}`;
 }
+
+export function resolveApiUrl(pathOrUrl: string): string {
+  if (/^https?:\/\//i.test(pathOrUrl)) {
+    return pathOrUrl;
+  }
+  const normalized = pathOrUrl.startsWith("/api/v1/")
+    ? pathOrUrl.slice("/api/v1".length)
+    : pathOrUrl === "/api/v1"
+      ? ""
+      : pathOrUrl;
+  return buildApiUrl(normalized);
+}

@@ -8,6 +8,7 @@ import { Button } from "@/components/ui/button";
 import { StatusBadge } from "@/components/shared/StatusBadge";
 import { CoordinatePlot, type CoordinatePoint } from "@/components/shared/CoordinatePlot";
 import { AnnotatedInferenceVideoCard } from "@/components/video/AnnotatedInferenceVideoCard";
+import { resolveApiUrl } from "@/services/api";
 import { exportService } from "@/services/export-service";
 import { assetService } from "@/services/asset-service";
 import type { PhysicalAssetSummary } from "@/types";
@@ -221,7 +222,7 @@ export function ExportsAndExcelPanel({ surveyId }: { surveyId: string }) {
                     </td>
                     <td className="p-2 text-right">
                       {art.available && art.download_url ? (
-                        <a href={art.download_url} download>
+                        <a href={resolveApiUrl(art.download_url)} download>
                           <Button size="xs" variant="outline">
                             <Download className="mr-1 h-3 w-3" /> Download
                           </Button>

@@ -2,45 +2,69 @@
 
 ## 1. Prerequisites
 
-- Python 3.12+
-- FFmpeg and FFprobe installed and on `PATH` (or configured via `FFMPEG_PATH` / `FFPROBE_PATH` in `.env`)
-- Existing `.venv` virtual environment
+- **Python 3.12+** (tested on Python 3.12.10)
+- **Node.js 20+ LTS** and **npm** (tested on Node v26.14.0 / npm 11.21.3)
+- **FFmpeg and FFprobe** installed and available on `PATH` (or configured via `FFMPEG_PATH` / `FFPROBE_PATH` in `.env`)
 
-## 2. Install Core Dependencies
+## 2. Windows Quick Setup
 
+From the project root:
 ```powershell
+.\scripts\setup_windows.ps1
+# Or include ML dependencies (PyTorch, Ultralytics, timm, onnxruntime):
+.\scripts\setup_windows.ps1 -InstallML
+```
+
+Manual Windows setup:
+```powershell
+python -m venv .venv
+.\.venv\Scripts\python.exe -m pip install --upgrade pip
 .\.venv\Scripts\python.exe -m pip install -r requirements.txt
-```
-
-For ML inference (when running actual trained models on CPU or CUDA):
-```powershell
+# Optional ML inference packages:
 .\.venv\Scripts\python.exe -m pip install -r requirements-ml.txt
+copy .env.example .env
+.\.venv\Scripts\alembic.exe upgrade head
+cd frontend
+npm.cmd ci
+cd ..
+.\.venv\Scripts\python.exe scripts\check_environment.py
 ```
 
-## 3. Database Migration
+## 3. Linux Equivalent Setup & Startup
 
-Apply Alembic migrations without deleting existing survey records:
+```bash
+python3 -m venv .venv
+source .venv/bin/activate
+python -m pip install --upgrade pip
+python -m pip install -r requirements.txt
+# For CPU ML inference:
+python -m pip install -r requirements-ml.txt
+# For NVIDIA CUDA GPU, install CUDA-matching torch/torchvision first, then ultralytics/timm/onnxruntime.
+cp -n .env.example .env
+alembic upgrade head
+cd frontend && npm ci && cd ..
+python scripts/check_environment.py
+```
+
+Start backend and frontend on Linux (two terminals):
+```bash
+# Terminal 1 (Backend):
+source .venv/bin/activate
+uvicorn backend.app.main:app --host 127.0.0.1 --port 8000
+
+# Terminal 2 (Frontend):
+cd frontend
+npm run dev
+```
+
+## 4. Database Migration Safety
+
+Always back up an existing `data/msedcl.db` before running migrations:
 ```powershell
+Copy-Item data\msedcl.db data\msedcl.db.bak
 .\.venv\Scripts\alembic.exe upgrade head
 ```
 
-## 4. Configuration Reference (`.env` / `Settings`)
+## 5. Configuration Reference (`.env` / `Settings`)
 
-Key parameters in `backend/app/core/config.py`:
-- `FFMPEG_PATH` (`ffmpeg`), `FFPROBE_PATH` (`ffprobe`)
-- `MAX_PROCESSING_WORKERS` (`1` — safe default for 8 GB RAM systems)
-- `INFERENCE_DEVICE` (`cpu` — set `cuda` or `auto` on GPU servers)
-- `FRAME_SAMPLE_INTERVAL` (`1` — increase e.g. `5` or `10` to sample frames on CPU)
-- `LOGICAL_MERGE_ONLY` (`false` — set `true` to skip writing duplicate `merged_video.mp4` bytes)
-- `SESSION_MAX_TEMPORAL_GAP_SECONDS` (`120.0`), `SESSION_MAX_SPATIAL_GAP_METERS` (`500.0`), `SESSION_REQUIRE_SAME_DATE` (`true`)
-- `SYNC_TOLERANCE_MS` (`50.0`), `SYNC_ALLOW_INTERPOLATION` (`false`)
-- `GPS_NEIGHBOURHOOD_FRAMES` (`6`), `GPS_CLUSTER_RADIUS_METERS` (`5.0`), `GPS_MAX_DISPERSION_METERS` (`15.0`)
-- `DETECTION_CONFIDENCE_THRESHOLD` (`0.25`), `DETECTION_IOU_THRESHOLD` (`0.45`)
-- `CLASSIFICATION_MIN_CONFIDENCE` (`0.60`), `CLASSIFICATION_LOW_MARGIN_THRESHOLD` (`0.15`)
-- `EXCEL_EMBED_THUMBNAILS` (`true`), `EXCEL_THUMBNAIL_WIDTH` (`160`), `EXCEL_THUMBNAIL_HEIGHT` (`120`)
-
-## 5. Starting the API Server
-
-```powershell
-.\.venv\Scripts\uvicorn.exe backend.app.main:app --host 127.0.0.1 --port 8000
-```
+All relative paths in `.env` resolve relative to the project root (`PROJECT_ROOT`), regardless of current working directory. See `.env.example` for the full list of variables (`API_HOST`, `API_PORT`, `CORS_ORIGINS`, `DATABASE_PATH`, `RAW_DATA_DIR`, `PROCESSED_DATA_DIR`, `OUTPUT_DIR`, `MODELS_DIR`, `INFERENCE_DEVICE`, `FFMPEG_PATH`, `FFPROBE_PATH`, `LOG_LEVEL`, etc.).

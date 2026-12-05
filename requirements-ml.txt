@@ -1,8 +1,16 @@
-# Optional / ML Inference Runtime Dependencies
-# Tested CPU environment (Python 3.12.10, Windows):
+# Optional / ML Inference Runtime Dependencies (Python 3.12+)
+#
+# CPU setup (Windows or Linux):
 #   pip install -r requirements-ml.txt
-# For CUDA GPU on Linux/Windows, install matching PyTorch wheels from:
-#   https://pytorch.org/get-started/locally/
+#
+# NVIDIA CUDA GPU setup (Linux/Windows):
+#   Install CUDA-matching torch & torchvision wheels first from:
+#     https://pytorch.org/get-started/locally/
+#   Then install remaining packages:
+#     pip install ultralytics>=8.1.0 timm>=0.9.16 onnxruntime>=1.17.0
+#
+# Optional Intel CPU acceleration:
+#   pip install openvino
 
 torch>=2.2.0
 torchvision>=0.17.0

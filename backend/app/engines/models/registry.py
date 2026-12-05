@@ -209,7 +209,7 @@ class ModelRegistry:
         detector_imgsz: int | None = None,
     ) -> None:
         self.config_path = Path(config_path or settings.models_config_path).expanduser().resolve()
-        self.base_dir = base_dir or settings.project_root
+        self.base_dir = base_dir
         self.requested_device = device or settings.inference_device
         self.resolved_device = resolve_inference_device(self.requested_device)
         self.detector_runtime = detector_runtime or settings.default_detection_runtime

@@ -2,6 +2,7 @@
 from functools import lru_cache
 from pathlib import Path
 
+from pydantic import field_validator
 from pydantic_settings import BaseSettings, SettingsConfigDict
 
 
@@ -19,10 +20,14 @@ class Settings(BaseSettings):
     # Database configuration
     database_path: Path = PROJECT_ROOT / "data" / "msedcl.db"
 
-    # API
+    # API & CORS
     api_host: str = "127.0.0.1"
     api_port: int = 8000
     api_prefix: str = "/api/v1"
+    cors_origins: list[str] = [
+        "http://localhost:3000",
+        "http://127.0.0.1:3000",
+    ]
 
     # Project directories
     project_root: Path = PROJECT_ROOT
@@ -106,6 +111,26 @@ class Settings(BaseSettings):
 
     # Logging
     log_level: str = "INFO"
+
+    @field_validator(
+        "database_path",
+        "project_root",
+        "raw_data_dir",
+        "processed_data_dir",
+        "output_dir",
+        "models_dir",
+        "configs_dir",
+        "logs_dir",
+        "models_config_path",
+        "excel_column_mapping_path",
+        mode="after",
+    )
+    @classmethod
+    def _resolve_project_relative_path(cls, value: Path) -> Path:
+        expanded = value.expanduser()
+        if expanded.is_absolute():
+            return expanded.resolve()
+        return (PROJECT_ROOT / expanded).resolve()
 
     model_config = SettingsConfigDict(
         env_file=PROJECT_ROOT / ".env",

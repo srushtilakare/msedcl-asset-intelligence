@@ -859,7 +859,15 @@ def cancel_job(job_id: str, db: DBSession):
         raise HTTPException(status_code=404, detail="Processing job not found.")
     job.cancel_requested = True
     if job.status == "pending":
-        job.status = "cancelled"
+        db.commit()
+        repo.update_job_status(
+            db,
+            job_id,
+            status="cancelled",
+            error_message="Processing cancelled while pending.",
+            mark_completed=True,
+        )
+        return db.get(ProcessingJob, job_id)
     db.commit()
     db.refresh(job)
     return job

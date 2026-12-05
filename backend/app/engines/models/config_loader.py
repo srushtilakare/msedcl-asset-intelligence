@@ -99,9 +99,19 @@ class ModelSpec(BaseModel):
         return self
 
     def resolve_weights_path(self, base_dir: Path | None = None) -> Path:
-        root = base_dir or settings.project_root
-        p = Path(self.weights_path)
-        return p if p.is_absolute() else (root / p).resolve()
+        p = Path(self.weights_path).expanduser()
+        if p.is_absolute():
+            return p.resolve()
+        if base_dir is not None:
+            return (base_dir / p).resolve()
+        default_models_dir = (settings.project_root / "models").resolve()
+        if (
+            settings.models_dir.resolve() != default_models_dir
+            and p.parts
+            and p.parts[0] == "models"
+        ):
+            return (settings.models_dir / Path(*p.parts[1:])).resolve()
+        return (settings.project_root / p).resolve()
 
 
 class ModelsConfig(BaseModel):

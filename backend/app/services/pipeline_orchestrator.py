@@ -512,14 +512,6 @@ class PipelineOrchestrator:
                             mark_started=True,
                             mark_completed=True,
                         )
-                    repo.update_job_status(
-                        self.db,
-                        job.id,
-                        status="blocked",
-                        current_stage=stage_name,
-                        error_message=str(exc),
-                        mark_completed=True,
-                    )
                     self._write_processing_report(
                         job,
                         run,
@@ -528,6 +520,16 @@ class PipelineOrchestrator:
                         run_output_dir,
                         reports_dir,
                         duration_sec=time.monotonic() - t_start,
+                        final_status="blocked",
+                        error_message=str(exc),
+                    )
+                    repo.update_job_status(
+                        self.db,
+                        job.id,
+                        status="blocked",
+                        current_stage=stage_name,
+                        error_message=str(exc),
+                        mark_completed=True,
                     )
                     return self._build_job_summary(job.id, run_output_dir)
                 except PipelineCancelledError:
@@ -542,14 +544,6 @@ class PipelineOrchestrator:
                         error_details=str(exc),
                         mark_completed=True,
                     )
-                    repo.update_job_status(
-                        self.db,
-                        job.id,
-                        status="failed",
-                        current_stage=stage_name,
-                        error_message=str(exc),
-                        mark_completed=True,
-                    )
                     self._write_processing_report(
                         job,
                         run,
@@ -558,6 +552,16 @@ class PipelineOrchestrator:
                         run_output_dir,
                         reports_dir,
                         duration_sec=time.monotonic() - t_start,
+                        final_status="failed",
+                        error_message=str(exc),
+                    )
+                    repo.update_job_status(
+                        self.db,
+                        job.id,
+                        status="failed",
+                        current_stage=stage_name,
+                        error_message=str(exc),
+                        mark_completed=True,
                     )
                     raise
 
@@ -568,14 +572,6 @@ class PipelineOrchestrator:
             if not prepare_only and any(b["asset"].review_required or b["geo"].review_required or b["cls"].review_required for b in state["asset_bundles"]):
                 final_status = "completed"
 
-            repo.update_job_status(
-                self.db,
-                job.id,
-                status=final_status,
-                current_stage=None,
-                progress_percent=100.0,
-                mark_completed=True,
-            )
             self._write_processing_report(
                 job,
                 run,
@@ -584,10 +580,34 @@ class PipelineOrchestrator:
                 run_output_dir,
                 reports_dir,
                 duration_sec=time.monotonic() - t_start,
+                final_status=final_status,
+            )
+            repo.update_job_status(
+                self.db,
+                job.id,
+                status=final_status,
+                current_stage=None,
+                progress_percent=100.0,
+                mark_completed=True,
             )
             return self._build_job_summary(job.id, run_output_dir)
 
         except PipelineCancelledError as exc:
+            running_stages = self.db.scalars(
+                select(ProcessingStageResult).where(
+                    ProcessingStageResult.job_id == job.id,
+                    ProcessingStageResult.status == "running",
+                )
+            ).all()
+            for st in running_stages:
+                repo.update_stage_result(
+                    self.db,
+                    job.id,
+                    st.stage_name,
+                    status="cancelled",
+                    error_details=str(exc),
+                    mark_completed=True,
+                )
             repo.update_job_status(
                 self.db,
                 job.id,
@@ -1750,6 +1770,8 @@ class PipelineOrchestrator:
         run_output_dir: Path,
         reports_dir: Path,
         duration_sec: float,
+        final_status: str | None = None,
+        error_message: str | None = None,
     ) -> None:
         self.db.expire_all()
         refreshed_job = self.db.get(ProcessingJob, job.id)
@@ -1805,14 +1827,14 @@ class PipelineOrchestrator:
             "survey_name": run.name,
             "job_id": refreshed_job.id,
             "mode": refreshed_job.mode,
-            "status": refreshed_job.status,
+            "status": final_status or refreshed_job.status,
             "device": refreshed_job.device,
             "sample_interval": refreshed_job.sample_interval,
             "effective_config": state.get("effective_config"),
             "duration_seconds": round(duration_sec, 3),
             "timing_breakdown": timing_breakdown,
             "annotated_video": state.get("annotated_video_meta"),
-            "error_message": refreshed_job.error_message,
+            "error_message": error_message if error_message is not None else refreshed_job.error_message,
             "model_availability": state.get("model_availability"),
             "material_classification_status": state.get("material_classification_status"),
             "export_completeness": state.get("export_completeness"),

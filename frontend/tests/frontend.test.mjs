@@ -91,7 +91,15 @@ test("All required App Router pages and modular components exist", () => {
 });
 
 test("API client handles backend connectivity errors and HTTP detail payloads", async () => {
-  const { apiRequest, ApiError } = await import("../services/api.ts");
+  const { apiRequest, ApiError, resolveApiUrl } = await import("../services/api.ts");
+  assert.equal(
+    resolveApiUrl("/api/v1/surveys/srv-1/exports/xlsx/download"),
+    "http://127.0.0.1:8000/api/v1/surveys/srv-1/exports/xlsx/download"
+  );
+  assert.equal(
+    resolveApiUrl("https://example.com/custom.xlsx"),
+    "https://example.com/custom.xlsx"
+  );
   const origFetch = globalThis.fetch;
 
   try {

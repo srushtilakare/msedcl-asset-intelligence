@@ -7,6 +7,8 @@ __pycache__/
 .mypy_cache/
 .ruff_cache/
 *.egg-info/
+.coverage
+htmlcov/
 
 # Frontend
 node_modules/
@@ -22,12 +24,27 @@ build/
 *.pem
 *.key
 
-# Confidential company data
-data/
+# Confidential company data (retain empty directory placeholders via .gitkeep)
+data/*
+!data/raw/
+data/raw/*
+!data/raw/.gitkeep
+!data/processed/
+data/processed/*
+!data/processed/.gitkeep
+!data/outputs/
+data/outputs/*
+!data/outputs/.gitkeep
+
 *.mp4
 *.MP4
 *.avi
+*.AVI
 *.mov
+*.MOV
+*.mkv
+*.m4v
+*.mts
 *.srt
 *.SRT
 *.xlsx
@@ -37,23 +54,52 @@ data/
 *.geojson
 *.gdb/
 
-# AI model weights
-/models/
+# AI model weights (retain directory placeholders via .gitkeep)
+models/*
+!models/detection/
+models/detection/*
+!models/detection/.gitkeep
+!models/classification/
+models/classification/*
+!models/classification/pole_type/
+models/classification/pole_type/*
+!models/classification/pole_type/.gitkeep
+!models/attributes/
+models/attributes/*
+!models/attributes/pole_material/
+models/attributes/pole_material/*
+!models/attributes/pole_material/.gitkeep
+
 *.pt
 *.pth
 *.onnx
 *.engine
 *.safetensors
 
-# Generated outputs
-logs/
+# Generated outputs & SQLite databases (including WAL/SHM journal files)
+logs/*
+!logs/.gitkeep
 *.log
+*.log.*
 outputs/
 runs/
 checkpoints/
 *.db
+*.db-wal
+*.db-shm
 *.sqlite
+*.sqlite-wal
+*.sqlite-shm
 *.sqlite3
+*.sqlite3-wal
+*.sqlite3-shm
+*.wal
+*.shm
+
+# Temporary audit & local test artifacts
+*.tmp
+*.bak
+docs/final_development/_audit_*
 
 # IDE and OS
 .vscode/
