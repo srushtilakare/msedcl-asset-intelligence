@@ -1,5 +1,5 @@
 import { apiRequest, buildApiUrl } from "./api";
-import type { ExportArtifact } from "@/types";
+import type { ExportArtifact, FinalExportsSummary } from "@/types";
 
 export const exportService = {
   listExports(surveyId: string): Promise<ExportArtifact[]> {
@@ -20,6 +20,31 @@ export const exportService = {
     return apiRequest(`/surveys/${surveyId}/artifacts`);
   },
 
+  getFinalExports(surveyId: string): Promise<FinalExportsSummary> {
+    return apiRequest(`/surveys/${surveyId}/final-exports`);
+  },
+
+  previewFinalCategoryExcel(
+    surveyId: string,
+    category: "HT" | "LT" | "DTC" | "HTLT",
+    limit = 50
+  ): Promise<{
+    survey_run_id: string;
+    category: string;
+    filename: string;
+    sheet_name: string;
+    column_count: number;
+    headers: string[];
+    total_rows: number;
+    rows: Array<Record<string, unknown>>;
+  }> {
+    return apiRequest(`/surveys/${surveyId}/final-exports/preview/${category}?limit=${limit}`);
+  },
+
+  getFinalExportDownloadUrl(surveyId: string, artifactKey: string): string {
+    return buildApiUrl(`/surveys/${surveyId}/final-exports/download/${artifactKey}`);
+  },
+
   getExcelPreview(surveyId: string): Promise<{
     survey_run_id: string;
     workbook_exists: boolean;
@@ -33,8 +58,14 @@ export const exportService = {
     return apiRequest(`/surveys/${surveyId}/excel-preview`);
   },
 
-  regenerateExports(surveyId: string): Promise<{ survey_run_id: string; regenerated: boolean; exports: Record<string, string> }> {
-    return apiRequest(`/surveys/${surveyId}/exports/regenerate`, { method: "POST" });
+  regenerateExports(
+    surveyId: string,
+    exportPolicy: "draft_include_proposed" | "approved_only" = "draft_include_proposed"
+  ): Promise<{ survey_run_id: string; regenerated: boolean; exports: Record<string, unknown> }> {
+    return apiRequest(`/surveys/${surveyId}/exports/regenerate`, {
+      method: "POST",
+      body: JSON.stringify({ export_policy: exportPolicy }),
+    });
   },
 
   getReport(surveyId: string): Promise<Record<string, unknown>> {

@@ -81,4 +81,7 @@ npm.cmd run build
 - [docs/api_documentation.md](docs/api_documentation.md) — FastAPI REST endpoints
 - [docs/local_setup.md](docs/local_setup.md) & [docs/deployment_guide.md](docs/deployment_guide.md) — Windows & Linux GPU setup
 - [docs/troubleshooting.md](docs/troubleshooting.md) — Common issues & fixes
-- [docs/application_validation_report.md](docs/application_validation_report.md) — Final full-stack validation report
+- [docs/application_validation_report.md](docs/application_validation_report.md) — Historical baseline validation report
+- [docs/final_development/final_system_completion_report.md](docs/final_development/final_system_completion_report.md) — Complete Phases 0–14 master completion report & verification matrix
+- [docs/final_development/laptop_2_testing_guide.md](docs/final_development/laptop_2_testing_guide.md) — Step-by-step second-laptop transfer, setup, migration & field-testing playbook
+- [docs/final_development/user_operation_guide.md](docs/final_development/user_operation_guide.md) — Operator guide for end-to-end survey processing, manual review, and unified Excel/ZIP exports

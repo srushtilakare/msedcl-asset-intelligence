@@ -24,6 +24,11 @@ from backend.app.database.models import (
     SurveyRun,
 )
 from backend.app.engines.classification.attribute_inference import infer_optional_attributes
+from backend.app.engines.classification.classification_config import resolve_classification_config
+from backend.app.engines.classification.classification_evaluator import (
+    build_classification_quality_report,
+    save_classification_artifacts,
+)
 from backend.app.engines.classification.pole_classifier import (
     AssetClassificationResult,
     classify_physical_pole,
@@ -345,6 +350,10 @@ def _resolve_effective_config(
         "classification_input_policy": cfg.get("classification_input_policy"),
         "image_enhancement_max_operations": cfg.get("image_enhancement_max_operations"),
         "image_enhancement_retain_artifacts": cfg.get("image_enhancement_retain_artifacts"),
+        "classification_profile": cfg.get("classification_profile"),
+        "multi_observation_classification_enabled": cfg.get("multi_observation_classification_enabled"),
+        "classification_max_observations": cfg.get("classification_max_observations"),
+        "classification_fusion_method": cfg.get("classification_fusion_method"),
         "tracker_max_age_frames": int(
             cfg.get("tracker_max_age_frames")
             if cfg.get("tracker_max_age_frames") is not None
@@ -2807,6 +2816,8 @@ class PipelineOrchestrator:
             assets_dir = Path(state.get("assets_dir") or (self.processed_root / run.id / "assets"))
             enh_cfg = resolve_enhancement_config(eff_cfg)
             eff_cfg["image_enhancement_config"] = enh_cfg
+            cls_cfg = resolve_classification_config(eff_cfg)
+            eff_cfg["pole_classification_config"] = cls_cfg
             enh_frame_cache = BoundedFrameCache(max_entries=16)
             enhancement_outcomes: list[dict[str, Any]] = []
 
@@ -2910,6 +2921,10 @@ class PipelineOrchestrator:
                                 top_view=top_view,
                                 network_type=network_type,
                                 min_confidence=eff_cfg["classification_confidence_threshold"],
+                                classification_config=cls_cfg,
+                                enhancement_config=enh_cfg,
+                                frame_cache=enh_frame_cache,
+                                cancel_check=lambda: repo.is_job_cancel_requested(self.db, job.id),
                             )
                             # In benchmark_original_and_enhanced policy, also evaluate accepted enhanced crop without overriding primary
                             if (
@@ -3006,6 +3021,14 @@ class PipelineOrchestrator:
             enh_artifacts = save_image_enhancement_artifacts(enhancement_outcomes, enh_report, assets_dir)
             state["image_enhancement_report"] = enh_report
 
+            cls_report = build_classification_quality_report(
+                pending_saves,
+                classification_config=cls_cfg,
+                material_model_available=any(a.spec.name == "pole_material" for a in opt_adapters),
+            )
+            cls_artifacts = save_classification_artifacts(pending_saves, cls_report, assets_dir)
+            state["classification_quality_report"] = cls_report
+
             for item in pending_saves:
                 asset = item["asset"]
                 top_view = item["top_view"]
@@ -3061,6 +3084,8 @@ class PipelineOrchestrator:
                     "mode": run_mode,
                     "image_enhancement_profile": enh_cfg["profile"],
                     "classification_input_policy": enh_cfg["classification_input_policy"],
+                    "classification_profile": cls_cfg["profile"],
+                    "classification_fusion_method": cls_cfg["fusion_method"],
                 },
                 {
                     "physical_assets_persisted": len(persisted_bundles),
@@ -3070,6 +3095,10 @@ class PipelineOrchestrator:
                     "image_enhancement_report": enh_artifacts["image_enhancement_report_json"],
                     "image_enhancement_decisions": enh_artifacts["image_enhancement_decisions_jsonl"],
                     "image_quality_summary": enh_artifacts["image_quality_summary_csv"],
+                    "classification_quality_report": cls_artifacts["classification_quality_report_json"],
+                    "classification_observation_predictions": cls_artifacts["classification_observation_predictions_jsonl"],
+                    "classification_fusion_decisions": cls_artifacts["classification_fusion_decisions_jsonl"],
+                    "classification_review_summary": cls_artifacts["classification_review_summary_csv"],
                 },
                 {
                     "assets_processed": len(persisted_bundles),
@@ -3079,6 +3108,8 @@ class PipelineOrchestrator:
                     "supported_coordinate_estimates": geo_report["summary"]["assets_with_supported_coordinate_estimates"],
                     "enhancement_accepted_count": enh_report["summary"]["enhancement_accepted_count"],
                     "enhancement_rejected_count": enh_report["summary"]["enhancement_rejected_count"],
+                    "multi_observation_classified_count": cls_report["summary"]["multi_observation_classification_count"],
+                    "unsupported_class_review_count": cls_report["summary"]["unsupported_class_review_count"],
                 },
                 warns,
             )
@@ -3145,6 +3176,8 @@ class PipelineOrchestrator:
             }
 
             with profiler.measure("export_generation_s"):
+                from backend.app.engines.export.final_export_packager import generate_final_export_package
+
                 xlsx_path = export_excel_workbook(
                     run_output_dir / "asset_inventory.xlsx",
                     asset_rows=asset_rows,
@@ -3157,12 +3190,29 @@ class PipelineOrchestrator:
                 geojson_path = export_geojson(asset_rows, run_output_dir / "assets.geojson")
                 json_path = export_json(asset_rows, run_output_dir / "assets.json")
 
+                final_pkg = generate_final_export_package(
+                    survey_run_id=run.id,
+                    survey_name=run.name,
+                    out_dir=run_output_dir,
+                    asset_rows=asset_rows,
+                    processing_summary=processing_summary,
+                    source_rows=source_rows,
+                    quality_issues=quality_issues,
+                )
+                vr = final_pkg["validation_report"]
+
             exports = {
                 "xlsx": xlsx_path,
                 "csv": csv_path,
                 "kml": kml_path,
                 "geojson": geojson_path,
                 "json": json_path,
+                "ht_excel": Path(final_pkg["excel_paths"]["HT"]),
+                "lt_excel": Path(final_pkg["excel_paths"]["LT"]),
+                "dtc_excel": Path(final_pkg["excel_paths"]["DTC"]),
+                "ht_lt_composite_excel": Path(final_pkg["excel_paths"]["HTLT"]),
+                "export_validation_report": Path(final_pkg["reports_paths"]["export_validation_report"]),
+                **{zkey: Path(zp) for zkey, zp in final_pkg["zip_paths"].items()},
             }
             artifact_status: dict[str, dict[str, Any]] = {}
             missing_exports: list[str] = []
@@ -3178,7 +3228,18 @@ class PipelineOrchestrator:
                     if not exists_nonempty:
                         missing_exports.append(fmt)
                     else:
-                        repo.save_export_artifact(self.db, run.id, fmt, path_obj, len(asset_rows))
+                        cnt_for_fmt = len(asset_rows)
+                        if fmt == "ht_excel":
+                            cnt_for_fmt = vr["excel_row_counts_by_category"].get("HT", 0)
+                        elif fmt == "lt_excel":
+                            cnt_for_fmt = vr["excel_row_counts_by_category"].get("LT", 0)
+                        elif fmt == "dtc_excel":
+                            cnt_for_fmt = vr["excel_row_counts_by_category"].get("DTC", 0)
+                        elif fmt == "ht_lt_composite_excel":
+                            cnt_for_fmt = vr["excel_row_counts_by_category"].get("HTLT", 0)
+                        repo.save_export_artifact(self.db, run.id, fmt, path_obj, cnt_for_fmt)
+
+            state["final_exports_validation"] = vr
 
             if missing_exports:
                 raise RuntimeError(

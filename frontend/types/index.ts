@@ -17,7 +17,7 @@ export type CoordinateStatus =
   | "unavailable"
   | "verified";
 
-export type PoleClass = "11kv_pole" | "33kv_pole" | "dtc" | "lt_pole";
+export type PoleClass = "11kv_pole" | "33kv_pole" | "dtc" | "lt_pole" | "ht_lt_composite";
 
 export interface Substation {
   id: string;
@@ -315,6 +315,13 @@ export interface ProcessSurveyPayload {
   tracker_max_age_frames?: number;
   tracker_iou_threshold?: number;
   enable_optional_attributes?: boolean;
+  image_enhancement_enabled?: boolean;
+  image_enhancement_profile?: "disabled" | "fast" | "balanced" | "quality_priority";
+  classification_input_policy?: "original_only" | "enhanced_if_accepted" | "benchmark_original_and_enhanced";
+  classification_profile?: "baseline" | "fast" | "balanced" | "accuracy_priority";
+  multi_observation_classification_enabled?: boolean;
+  classification_max_observations?: number;
+  classification_fusion_method?: "primary_only" | "uniform_average" | "quality_weighted" | "robust_consensus";
 }
 
 export interface LiveInferenceStatus {
@@ -438,6 +445,16 @@ export interface PhysicalAssetSummary {
 }
 
 export interface PhysicalAssetDetail extends PhysicalAssetSummary {
+  internal_asset_id?: string | null;
+  candidate_full_pole_observations?: Array<{
+    frame_index: number;
+    source_frame_index?: number;
+    source_video?: string;
+    crop_path?: string | null;
+    quality_score?: number;
+    is_eligible?: boolean;
+    sharpness_score?: number;
+  }>;
   survey_context: {
     substation_name: string;
     feeder_name: string;
@@ -547,6 +564,45 @@ export interface ExportArtifact {
   file_size_bytes: number;
   record_count: number;
   created_at: string;
+}
+
+export interface FinalExportItem {
+  key: string;
+  label: string;
+  group: string;
+  filename: string;
+  available: boolean;
+  item_count: number | null;
+  file_size_bytes: number;
+  download_url: string | null;
+}
+
+export interface FinalExportsSummary {
+  survey_run_id: string;
+  generated: boolean;
+  validation_report: {
+    export_version?: number;
+    export_policy?: string;
+    export_status?: string;
+    schema_version?: string;
+    schema_status?: string;
+    schema_column_count?: number;
+    reference_files_inspected?: string[];
+    missing_reference_files?: string[];
+    total_physical_asset_candidates?: number;
+    included_assets_count?: number;
+    included_assets_still_requiring_review?: number;
+    assets_pending_review_total?: number;
+    excluded_assets_count?: number;
+    excel_row_counts_by_category?: Record<string, number>;
+    image_counts_by_category?: Record<string, number>;
+    missing_image_source_count?: number;
+    missing_image_refs_count?: number;
+    duplicate_asset_references?: number;
+    validation_passed?: boolean;
+    validation_limitation?: string;
+  } | null;
+  items: FinalExportItem[];
 }
 
 export interface AnnotatedVideoSegmentInfo {

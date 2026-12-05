@@ -14,6 +14,21 @@ from backend.app.engines.tracking.view_selector import SelectedView
 logger = logging.getLogger(__name__)
 
 
+def normalize_pole_material_value(value: str | None) -> tuple[str | None, str | None]:
+    """
+    Validate and normalize optional pole material classes (`psc`/`rsj`).
+
+    Preserves lowercase trained `configs/models.yaml` contract (`psc`, `rsj`) alongside
+    uppercase display value (`PSC`, `RSJ`), while blocking malformed typos like `PSJ`.
+    """
+    if value is None:
+        return None, None
+    cleaned = str(value).strip().lower()
+    if cleaned in {"psc", "rsj"}:
+        return cleaned, cleaned.upper()
+    return None, None
+
+
 def infer_optional_attributes(
     classification_view: SelectedView,
     available_adapters: list[BaseAttributeAdapter],
@@ -49,7 +64,26 @@ def infer_optional_attributes(
             continue
 
         try:
-            results.append(adapter.predict_attribute(crop_bgr))
+            pred = adapter.predict_attribute(crop_bgr)
+            if attr_name == "pole_material" and pred.predicted_value is not None:
+                norm_val, display_val = normalize_pole_material_value(pred.predicted_value)
+                if norm_val is None:
+                    results.append(
+                        AttributePredictionResult(
+                            attribute_name=attr_name,
+                            predicted_value=None,
+                            confidence=None,
+                            model_name=adapter.spec.name,
+                            model_version=adapter.spec.model_version,
+                            availability_status="failed",
+                            details=f"Invalid or unsupported pole_material value: {pred.predicted_value!r}",
+                        )
+                    )
+                    continue
+                pred.predicted_value = norm_val
+                if not pred.details:
+                    pred.details = f"display_label={display_val}"
+            results.append(pred)
         except Exception as exc:
             logger.warning("Optional attribute inference '%s' failed: %s", adapter.spec.name, exc)
             results.append(

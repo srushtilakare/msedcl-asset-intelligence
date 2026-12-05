@@ -618,11 +618,33 @@ def record_manual_review(
     reviewed_material: str | None = None,
     reviewed_top_view_frame: int | None = None,
     reviewed_classification_view_frame: int | None = None,
+    reviewed_classification_image_path: str | None = None,
     notes: str | None = None,
+    processed_root: Path | None = None,
 ) -> ReviewRecord:
+    from backend.app.core.config import settings
+    from backend.app.engines.classification.attribute_inference import normalize_pole_material_value
+
     asset = db.get(PhysicalAsset, asset_id)
     if asset is None:
         raise ValueError(f"PhysicalAsset not found: {asset_id}")
+
+    normalized_material: str | None = None
+    if reviewed_material is not None and str(reviewed_material).strip():
+        normalized_material, _ = normalize_pole_material_value(reviewed_material)
+        if normalized_material is None:
+            raise ValueError(
+                f"Invalid pole material '{reviewed_material}'. Supported values are PSC or RSJ."
+            )
+
+    prev_class = asset.predicted_class
+    prev_lat = asset.latitude
+    prev_lon = asset.longitude
+    prev_mat = asset.pole_material
+    prev_review_required = bool(asset.review_required)
+    prev_review_reason = asset.review_reason
+    prev_coord_status = asset.coordinate_status
+    prev_assoc_status = asset.association_status
 
     note_parts: list[str] = []
     if notes:
@@ -631,6 +653,65 @@ def record_manual_review(
         note_parts.append(f"Manual top-view frame override: {reviewed_top_view_frame}")
     if reviewed_classification_view_frame is not None:
         note_parts.append(f"Manual classification-view frame override: {reviewed_classification_view_frame}")
+
+    # Optional non-destructive alternative full-pole image switch from existing survey assets
+    selected_new_cls_path: str | None = None
+    if reviewed_classification_image_path or reviewed_classification_view_frame is not None:
+        proc_dir = (processed_root or settings.processed_data_dir) / asset.survey_run_id
+        asset_dir = proc_dir / "assets" / asset.asset_code
+        cand_src: Path | None = None
+        if reviewed_classification_image_path:
+            p = Path(reviewed_classification_image_path)
+            if p.is_file():
+                try:
+                    p.resolve().relative_to(proc_dir.resolve())
+                    cand_src = p
+                except ValueError as exc:
+                    raise ValueError("Selected image path must belong to this survey's processed assets.") from exc
+        elif reviewed_classification_view_frame is not None:
+            ev_path = asset_dir / "evidence.json"
+            if ev_path.is_file():
+                try:
+                    ev_data = json.loads(ev_path.read_text(encoding="utf-8"))
+                    for c in ev_data.get("phase5a_full_pole_candidates") or []:
+                        if int(c.get("frame_index", -1)) == int(reviewed_classification_view_frame):
+                            cp = c.get("crop_path")
+                            if cp and Path(cp).is_file():
+                                cand_src = Path(cp)
+                                break
+                except Exception:
+                    pass
+            if cand_src is None:
+                obs_match = db.scalars(
+                    select(SelectedObservation).where(
+                        SelectedObservation.physical_asset_id == asset.id,
+                        SelectedObservation.frame_index == reviewed_classification_view_frame,
+                    )
+                ).first()
+                if obs_match and obs_match.image_path and Path(obs_match.image_path).is_file():
+                    cand_src = Path(obs_match.image_path)
+
+        if cand_src is not None and "top_view" not in cand_src.name.lower() and "annotated" not in cand_src.name.lower():
+            import shutil
+
+            asset_dir.mkdir(parents=True, exist_ok=True)
+            tag = f"manual_f{reviewed_classification_view_frame}" if reviewed_classification_view_frame is not None else "manual"
+            dst = asset_dir / f"classification_view_{tag}{cand_src.suffix.lower() or '.jpg'}"
+            shutil.copy2(cand_src, dst)
+            selected_new_cls_path = str(dst)
+            note_parts.append(f"Selected alternative classification image: {dst.name}")
+
+    # Structured before/after provenance note (preserving original model outputs)
+    change_summary: list[str] = []
+    if reviewed_class is not None and reviewed_class != prev_class:
+        change_summary.append(f"class:{prev_class}->{reviewed_class}")
+    if reviewed_latitude is not None and reviewed_longitude is not None:
+        change_summary.append(f"coords:({prev_lat},{prev_lon})->({reviewed_latitude},{reviewed_longitude})")
+    if normalized_material is not None and normalized_material != prev_mat:
+        change_summary.append(f"material:{prev_mat}->{normalized_material}")
+    if change_summary:
+        note_parts.append("Audit[" + ", ".join(change_summary) + "]")
+    note_parts.append(f"PrevStatus[review_required={prev_review_required}, coord={prev_coord_status}, assoc={prev_assoc_status}]")
     combined_notes = "; ".join(note_parts) if note_parts else None
 
     rev = ReviewRecord(
@@ -641,7 +722,7 @@ def record_manual_review(
         reviewed_class=reviewed_class,
         reviewed_latitude=reviewed_latitude,
         reviewed_longitude=reviewed_longitude,
-        reviewed_material=reviewed_material,
+        reviewed_material=normalized_material,
         notes=combined_notes,
     )
     db.add(rev)
@@ -656,12 +737,31 @@ def record_manual_review(
             asset.coordinate_method = "authorized_human_review"
         elif decision == "approved" and asset.latitude is not None and asset.longitude is not None:
             asset.coordinate_status = "verified"
-        if reviewed_material is not None:
-            asset.pole_material = reviewed_material
+        if normalized_material is not None:
+            asset.pole_material = normalized_material
         if reviewed_top_view_frame is not None:
             asset.global_frame_index = reviewed_top_view_frame
-        asset.review_required = False
-        asset.review_reason = None
+        if selected_new_cls_path is not None:
+            asset.classification_image_path = selected_new_cls_path
+
+        if decision == "approved":
+            asset.review_required = False
+            asset.review_reason = None
+            if asset.association_status in {"potential_duplicate", "uncertain_identity", "requires_review"}:
+                asset.association_status = "confident"
+        else:
+            # Preserve unrelated review flags when only one dimension was corrected!
+            remaining_reasons: list[str] = []
+            if reviewed_latitude is None and asset.coordinate_status in {"unavailable", "requires_review"}:
+                remaining_reasons.append(f"Coordinate status remains '{asset.coordinate_status}'; verify location separately.")
+            if asset.association_status in {"potential_duplicate", "uncertain_identity", "requires_review"}:
+                remaining_reasons.append(f"Identity status remains '{asset.association_status}'; confirm duplicate/split resolution.")
+            if remaining_reasons:
+                asset.review_required = True
+                asset.review_reason = "; ".join(remaining_reasons)
+            else:
+                asset.review_required = False
+                asset.review_reason = None
     elif decision == "flagged_duplicate":
         asset.association_status = "potential_duplicate"
         asset.review_required = True
@@ -693,12 +793,23 @@ def build_asset_export_rows(db: Session, survey_run_id: str) -> list[dict[str, A
         .options(
             selectinload(PhysicalAsset.attribute_predictions),
             selectinload(PhysicalAsset.selected_observations),
+            selectinload(PhysicalAsset.review_records),
         )
         .order_by(PhysicalAsset.asset_code)
     ).all()
 
     rows: list[dict[str, Any]] = []
     for a in db_assets:
+        sorted_reviews = sorted(a.review_records, key=lambda r: r.created_at) if a.review_records else []
+        latest_rev = sorted_reviews[-1] if sorted_reviews else None
+        class_verified = any(
+            r.decision in {"approved", "corrected"} and (r.reviewed_class is not None or r.decision == "approved")
+            for r in sorted_reviews
+        )
+        mat_verified = any(
+            r.decision in {"approved", "corrected"} and r.reviewed_material is not None
+            for r in sorted_reviews
+        )
         mat_attr = next(
             (ap for ap in a.attribute_predictions if ap.attribute_name == "pole_material"),
             None,
@@ -772,6 +883,17 @@ def build_asset_export_rows(db: Session, survey_run_id: str) -> list[dict[str, A
                 "top_view_image": a.top_view_image_path if valid_top else None,
                 "is_valid_top_view": valid_top,
                 "classification_image": a.classification_image_path,
+                "full_view_image": a.classification_image_path,
+                "internal_asset_id": a.asset_code,
+                "review_decision": latest_rev.decision if latest_rev else None,
+                "verification_by": latest_rev.reviewer if (latest_rev and latest_rev.decision in {"approved", "corrected"}) else None,
+                "verification_date": (
+                    latest_rev.created_at.strftime("%Y-%m-%d %H:%M:%S UTC")
+                    if (latest_rev and latest_rev.decision in {"approved", "corrected"})
+                    else None
+                ),
+                "class_manually_verified": class_verified,
+                "material_manually_verified": mat_verified,
                 "source_video": Path(a.source_video).name if a.source_video else None,
                 "source_srt": Path(a.source_srt).name if a.source_srt else None,
                 "source_frame_index": a.source_frame_index,
@@ -827,13 +949,15 @@ def regenerate_exports_from_db(
     survey_run_id: str,
     outputs_root: Path | None = None,
     processed_root: Path | None = None,
-) -> dict[str, str]:
-    """Regenerate Excel, CSV, KML, GeoJSON, and JSON exports from current DB asset records."""
+    export_policy: str = "draft_include_proposed",
+) -> dict[str, Any]:
+    """Regenerate legacy exports plus Phase 8/9 unified category Excels, images, GIS, and ZIP packages from current DB."""
     from backend.app.core.config import settings
     from backend.app.engines.export.excel_exporter import (
         export_excel_workbook,
         export_technical_excel_workbook,
     )
+    from backend.app.engines.export.final_export_packager import generate_final_export_package
     from backend.app.engines.export.gis_exporter import (
         export_csv,
         export_geojson,
@@ -917,6 +1041,18 @@ def regenerate_exports_from_db(
     geojson_path = export_geojson(asset_rows, out_dir / "assets.geojson")
     json_path = export_json(asset_rows, out_dir / "assets.json")
 
+    final_pkg = generate_final_export_package(
+        survey_run_id=run.id,
+        survey_name=run.name,
+        out_dir=out_dir,
+        asset_rows=asset_rows,
+        processing_summary=processing_summary,
+        source_rows=source_rows,
+        quality_issues=quality_issues,
+        export_policy=export_policy,
+    )
+    vr = final_pkg["validation_report"]
+
     exports = {
         "xlsx": xlsx_path,
         "technical_xlsx": tech_xlsx_path,
@@ -927,4 +1063,20 @@ def regenerate_exports_from_db(
     }
     for fmt, p in exports.items():
         save_export_artifact(db, survey_run_id, fmt, p, len(asset_rows))
-    return {k: str(v) for k, v in exports.items()}
+
+    final_map = {
+        "ht_excel": (Path(final_pkg["excel_paths"]["HT"]), vr["excel_row_counts_by_category"].get("HT", 0)),
+        "lt_excel": (Path(final_pkg["excel_paths"]["LT"]), vr["excel_row_counts_by_category"].get("LT", 0)),
+        "dtc_excel": (Path(final_pkg["excel_paths"]["DTC"]), vr["excel_row_counts_by_category"].get("DTC", 0)),
+        "ht_lt_composite_excel": (Path(final_pkg["excel_paths"]["HTLT"]), vr["excel_row_counts_by_category"].get("HTLT", 0)),
+        "export_validation_report": (Path(final_pkg["reports_paths"]["export_validation_report"]), vr["included_assets_count"]),
+    }
+    for zkey, zpath in final_pkg["zip_paths"].items():
+        final_map[zkey] = (Path(zpath), vr["included_assets_count"])
+    for fmt, (fp, cnt) in final_map.items():
+        save_export_artifact(db, survey_run_id, fmt, fp, cnt)
+
+    result: dict[str, Any] = {k: str(v) for k, v in exports.items()}
+    result["final_exports"] = final_pkg
+    result["validation_report"] = vr
+    return result

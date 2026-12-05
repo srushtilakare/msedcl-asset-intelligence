@@ -43,6 +43,7 @@ export const assetService = {
       reviewed_material?: string;
       reviewed_top_view_frame?: number;
       reviewed_classification_view_frame?: number;
+      reviewed_classification_image_path?: string;
       notes?: string;
     }
   ): Promise<{ review_id: string; physical_asset_id: string; decision: string; created_at: string }> {

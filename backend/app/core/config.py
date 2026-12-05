@@ -166,9 +166,22 @@ class Settings(BaseSettings):
     full_view_weight_structure: float = 0.12
     full_view_weight_confidence: float = 0.12
 
-    # Classification & image enhancement (Phase 6 opt-in conservative defaults)
+    # Classification & image enhancement (Phase 6 & Phase 7 opt-in conservative defaults)
     classification_min_confidence: float = 0.60
     classification_low_margin_threshold: float = 0.15
+    classification_profile: str = "baseline"  # baseline | fast | balanced | accuracy_priority
+    multi_observation_classification_enabled: bool = False
+    classification_max_observations: int = 3
+    classification_max_calls_per_asset: int = 5
+    classification_fusion_method: str = "quality_weighted"  # primary_only | uniform_average | quality_weighted | robust_consensus
+    classification_min_observation_quality: float = 0.30
+    classification_min_temporal_separation_ms: float = 150.0
+    classification_min_frame_separation: int = 2
+    classification_similarity_max_corr: float = 0.96
+    classification_min_weighted_agreement: float = 0.67
+    classification_max_entropy_threshold: float = 0.82
+    classification_experimental_min_confidence: float = 0.75
+    classification_calibration_path: Path | None = None
     image_enhancement_enabled: bool = False
     image_enhancement_profile: str = "disabled"  # disabled | fast | balanced | quality_priority
     classification_input_policy: str = "original_only"  # original_only | enhanced_if_accepted | benchmark_original_and_enhanced

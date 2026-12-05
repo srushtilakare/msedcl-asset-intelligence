@@ -193,14 +193,14 @@ export function ProcessingConfigPanel({
           </CardDescription>
         </div>
         <div className="flex flex-wrap items-center gap-1.5">
-          <Button type="button" size="xs" variant="outline" onClick={applyCpuSmokePreset}>
-            <Cpu className="mr-1 h-3 w-3" /> Quick Demo (1 FPS / 640px)
+          <Button type="button" size="xs" variant="outline" onClick={applyCpuSmokePreset} title="1 FPS, 640px, 15s cap — CPU smoke test only; does not prove full pole coverage.">
+            <Cpu className="mr-1 h-3 w-3" /> Quick Test (1 FPS / 640px)
           </Button>
-          <Button type="button" size="xs" variant="outline" onClick={applyStandardPreset}>
-            Standard Survey (2 FPS / 960px)
+          <Button type="button" size="xs" variant="outline" onClick={applyStandardPreset} title="2 FPS, 960px — balanced default for routine survey testing.">
+            Balanced (2 FPS / 960px)
           </Button>
-          <Button type="button" size="xs" variant="outline" onClick={applyHighCoveragePreset}>
-            High Coverage (5 FPS / 1280px)
+          <Button type="button" size="xs" variant="outline" onClick={applyHighCoveragePreset} title="5 FPS, 1280px — higher coverage, slower on CPU.">
+            Accuracy Priority (5 FPS / 1280px)
           </Button>
           <Button
             type="button"
@@ -595,6 +595,51 @@ export function ProcessingConfigPanel({
                   />
                   Run Available Optional Attribute Models (Material)
                 </label>
+              </div>
+              <div>
+                <label className="mb-1 block text-[11px] font-medium">
+                  Enhancement Profile (Experimental)
+                </label>
+                <select
+                  value={config.image_enhancement_profile || "disabled"}
+                  onChange={(e) => {
+                    const prof = e.target.value as "disabled" | "fast" | "balanced" | "quality_priority";
+                    setConfig({
+                      ...config,
+                      image_enhancement_profile: prof,
+                      image_enhancement_enabled: prof !== "disabled",
+                      classification_input_policy: prof === "disabled" ? "original_only" : (config.classification_input_policy || "original_only"),
+                    });
+                  }}
+                  className="w-full rounded border bg-background px-2 py-1 text-xs"
+                >
+                  <option value="disabled">Disabled (Original Only)</option>
+                  <option value="fast">Fast</option>
+                  <option value="balanced">Balanced</option>
+                  <option value="quality_priority">Quality Priority</option>
+                </select>
+              </div>
+              <div>
+                <label className="mb-1 block text-[11px] font-medium">
+                  Multi-Obs Classification (Experimental)
+                </label>
+                <select
+                  value={config.classification_profile || "baseline"}
+                  onChange={(e) => {
+                    const cprof = e.target.value as "baseline" | "fast" | "balanced" | "accuracy_priority";
+                    setConfig({
+                      ...config,
+                      classification_profile: cprof,
+                      multi_observation_classification_enabled: cprof !== "baseline",
+                    });
+                  }}
+                  className="w-full rounded border bg-background px-2 py-1 text-xs"
+                >
+                  <option value="baseline">Baseline (Single Primary Crop)</option>
+                  <option value="fast">Fast (Up to 2 Views)</option>
+                  <option value="balanced">Balanced (Up to 3 Diverse Views)</option>
+                  <option value="accuracy_priority">Accuracy Priority (Up to 5 Views)</option>
+                </select>
               </div>
             </div>
           )}

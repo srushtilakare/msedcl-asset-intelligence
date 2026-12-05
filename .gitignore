@@ -48,6 +48,7 @@ data/outputs/*
 *.srt
 *.SRT
 *.xlsx
+*.zip
 *.csv
 *.kml
 *.kmz

@@ -11,7 +11,7 @@ from pathlib import Path
 from typing import Annotated, Any, Literal
 
 import cv2
-from fastapi import APIRouter, Depends, HTTPException, Query, Request, Response
+from fastapi import APIRouter, Body, Depends, HTTPException, Query, Request, Response
 from fastapi.responses import FileResponse, StreamingResponse
 from pydantic import BaseModel
 from sqlalchemy import func, select, text
@@ -56,6 +56,7 @@ from backend.app.schemas.pipeline import (
     PhysicalAssetSummaryResponse,
     ProcessingJobResponse,
     ProcessSurveyRequest,
+    RegenerateExportsRequest,
     RuntimeSettingsUpdate,
 )
 from backend.app.schemas.survey import SurveyRunResponse
@@ -229,6 +230,10 @@ def _extract_job_config(payload: ProcessSurveyRequest) -> dict[str, Any]:
         "classification_input_policy": payload.classification_input_policy,
         "image_enhancement_max_operations": payload.image_enhancement_max_operations,
         "image_enhancement_retain_artifacts": payload.image_enhancement_retain_artifacts,
+        "classification_profile": payload.classification_profile,
+        "multi_observation_classification_enabled": payload.multi_observation_classification_enabled,
+        "classification_max_observations": payload.classification_max_observations,
+        "classification_fusion_method": payload.classification_fusion_method,
     }
 
 
@@ -1712,9 +1717,15 @@ def get_asset_details(asset_id: str, db: DBSession):
     if ev_path.is_file():
         evidence_json = json.loads(ev_path.read_text(encoding="utf-8"))
 
+    cand_obs: list[dict[str, Any]] = []
+    if isinstance(evidence_json, dict):
+        cand_obs = list(evidence_json.get("phase5a_full_pole_candidates") or [])
+
     return {
         "id": asset.id,
         "survey_run_id": asset.survey_run_id,
+        "internal_asset_id": (evidence_json or {}).get("internal_asset_id"),
+        "candidate_full_pole_observations": cand_obs,
         "survey_context": (
             {
                 "substation_name": ctx["substation"].name,
@@ -1980,10 +1991,13 @@ def submit_asset_review(
             reviewed_material=payload.reviewed_material,
             reviewed_top_view_frame=payload.reviewed_top_view_frame,
             reviewed_classification_view_frame=payload.reviewed_classification_view_frame,
+            reviewed_classification_image_path=payload.reviewed_classification_image_path,
             notes=payload.notes,
         )
     except ValueError as exc:
-        raise HTTPException(status_code=404, detail=str(exc)) from exc
+        msg = str(exc)
+        status = 422 if ("Invalid pole material" in msg or "must belong to" in msg) else 404
+        raise HTTPException(status_code=status, detail=msg) from exc
     return {
         "review_id": rev.id,
         "physical_asset_id": rev.physical_asset_id,
@@ -2033,13 +2047,159 @@ def get_excel_preview(survey_id: str, db: DBSession):
 
 
 @router.post("/surveys/{survey_id}/exports/regenerate")
-def regenerate_survey_exports(survey_id: str, db: DBSession):
+def regenerate_survey_exports(
+    survey_id: str,
+    db: DBSession,
+    payload: RegenerateExportsRequest | None = Body(default=None),
+):
     _get_survey_or_404(db, survey_id)
+    policy = payload.export_policy if payload is not None else "draft_include_proposed"
     try:
-        exports = repo.regenerate_exports_from_db(db, survey_id)
+        exports = repo.regenerate_exports_from_db(db, survey_id, export_policy=policy)
         return {"survey_run_id": survey_id, "regenerated": True, "exports": exports}
     except ValueError as exc:
         raise HTTPException(status_code=404, detail=str(exc)) from exc
+
+
+_FINAL_EXPORT_ARTIFACT_MAP: dict[str, tuple[str, str, str, str]] = {
+    "ht_excel": ("excel/HT_pole_import.xlsx", "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet", "HT Pole Import Excel (.xlsx)", "excel"),
+    "lt_excel": ("excel/LT_pole_import.xlsx", "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet", "LT Pole Import Excel (.xlsx)", "excel"),
+    "dtc_excel": ("excel/DTC_import.xlsx", "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet", "DTC Import Excel (.xlsx)", "excel"),
+    "ht_lt_composite_excel": ("excel/HT_LT_composite_pole_import.xlsx", "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet", "HT-LT Composite Pole Import Excel (.xlsx)", "excel"),
+    "images_11kv_pole": ("downloads/images_11kv_pole.zip", "application/zip", "11kV Pole Images (ZIP)", "images"),
+    "images_33kv_pole": ("downloads/images_33kv_pole.zip", "application/zip", "33kV Pole Images (ZIP)", "images"),
+    "images_ht_combined": ("downloads/images_ht_combined.zip", "application/zip", "Combined HT Images (ZIP)", "images"),
+    "images_lt_pole": ("downloads/images_lt_pole.zip", "application/zip", "LT Pole Images (ZIP)", "images"),
+    "images_dtc": ("downloads/images_dtc.zip", "application/zip", "DTC Images (ZIP)", "images"),
+    "images_ht_lt_composite": ("downloads/images_ht_lt_composite.zip", "application/zip", "HT-LT Composite Images (ZIP)", "images"),
+    "images_all_poles": ("downloads/images_all_poles.zip", "application/zip", "All Finalized Pole Images (ZIP)", "images"),
+    "all_excel_files": ("downloads/all_excel_files.zip", "application/zip", "All 4 Category Excel Files (ZIP)", "package"),
+    "complete_survey_deliverables": ("downloads/complete_survey_deliverables.zip", "application/zip", "Complete Survey Deliverables (ZIP)", "package"),
+    "geojson": ("gis/assets.geojson", "application/geo+json", "GeoJSON Export", "gis"),
+    "kml": ("gis/assets.kml", "application/vnd.google-earth.kml+xml", "KML Export", "gis"),
+    "csv": ("gis/asset_inventory.csv", "text/csv", "Asset Inventory CSV", "gis"),
+    "json": ("gis/assets.json", "application/json", "Asset Inventory JSON", "gis"),
+    "processing_report": ("reports/processing_report.json", "application/json", "Processing Report (JSON)", "report"),
+    "export_validation_report": ("reports/export_validation_report.json", "application/json", "Export Validation Report (JSON)", "report"),
+    "technical_xlsx": ("reports/technical_report.xlsx", "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet", "Technical Diagnostics Workbook (.xlsx)", "report"),
+}
+
+
+@router.get("/surveys/{survey_id}/final-exports")
+def get_survey_final_exports(survey_id: str, db: DBSession):
+    """Return Phase 8/9 final category-wise Excels, class-wise image ZIPs, and reconciliation validation status."""
+    _get_survey_or_404(db, survey_id)
+    final_root = settings.output_dir / survey_id / "final_exports"
+    val_path = final_root / "reports" / "export_validation_report.json"
+    validation_report = None
+    if val_path.is_file():
+        try:
+            validation_report = json.loads(val_path.read_text(encoding="utf-8"))
+        except Exception:
+            validation_report = None
+
+    row_counts = (validation_report or {}).get("excel_row_counts_by_category") or {}
+    img_counts = (validation_report or {}).get("image_counts_by_category") or {}
+
+    items: list[dict[str, Any]] = []
+    for key, (rel_path, _, label, group) in _FINAL_EXPORT_ARTIFACT_MAP.items():
+        fpath = final_root / rel_path
+        exists = fpath.is_file() and fpath.stat().st_size > 0
+        count: int | None = None
+        if key == "ht_excel":
+            count = row_counts.get("HT", 0)
+        elif key == "lt_excel":
+            count = row_counts.get("LT", 0)
+        elif key == "dtc_excel":
+            count = row_counts.get("DTC", 0)
+        elif key == "ht_lt_composite_excel":
+            count = row_counts.get("HTLT", 0)
+        elif key == "images_ht_combined":
+            count = img_counts.get("11kv_pole", 0) + img_counts.get("33kv_pole", 0)
+        elif key.startswith("images_"):
+            count = img_counts.get(key.removeprefix("images_"), 0)
+
+        items.append(
+            {
+                "key": key,
+                "label": label,
+                "group": group,
+                "filename": fpath.name,
+                "available": exists,
+                "item_count": count,
+                "file_size_bytes": fpath.stat().st_size if fpath.is_file() else 0,
+                "download_url": f"{settings.api_prefix}/surveys/{survey_id}/final-exports/download/{key}" if exists else None,
+            }
+        )
+
+    return {
+        "survey_run_id": survey_id,
+        "generated": val_path.is_file(),
+        "validation_report": validation_report,
+        "items": items,
+    }
+
+
+@router.get("/surveys/{survey_id}/final-exports/preview/{category}")
+def preview_final_category_excel(
+    survey_id: str,
+    category: str,
+    db: DBSession,
+    limit: int = Query(default=50, ge=1, le=250),
+):
+    from backend.app.engines.export.final_export_packager import CATEGORY_WORKBOOK_META
+
+    _get_survey_or_404(db, survey_id)
+    cat = category.strip().upper()
+    if cat not in CATEGORY_WORKBOOK_META:
+        raise HTTPException(status_code=422, detail=f"Unsupported category '{category}'. Use HT, LT, DTC, or HTLT.")
+    fname, sheet = CATEGORY_WORKBOOK_META[cat]
+    final_root = settings.output_dir / survey_id / "final_exports"
+    xp = final_root / "excel" / fname
+    if not xp.is_file():
+        raise HTTPException(status_code=404, detail=f"{fname} not generated yet for survey.")
+
+    import openpyxl
+
+    wb = openpyxl.load_workbook(xp, read_only=True, data_only=True)
+    ws = wb.active
+    headers: list[str] = []
+    rows: list[dict[str, Any]] = []
+    total_rows = 0
+    for idx, row_vals in enumerate(ws.iter_rows(values_only=True)):
+        if idx == 0:
+            headers = [str(v or "") for v in row_vals]
+            continue
+        total_rows += 1
+        if len(rows) < limit:
+            rows.append({h: row_vals[c_i] if c_i < len(row_vals) else None for c_i, h in enumerate(headers)})
+    wb.close()
+
+    return {
+        "survey_run_id": survey_id,
+        "category": cat,
+        "filename": fname,
+        "sheet_name": sheet,
+        "column_count": len(headers),
+        "headers": headers,
+        "total_rows": total_rows,
+        "rows": rows,
+    }
+
+
+@router.get("/surveys/{survey_id}/final-exports/download/{artifact_key}")
+def download_final_export_artifact(survey_id: str, artifact_key: str, db: DBSession):
+    _get_survey_or_404(db, survey_id)
+    spec = _FINAL_EXPORT_ARTIFACT_MAP.get(artifact_key)
+    if spec is None:
+        raise HTTPException(status_code=404, detail=f"Unknown final export artifact '{artifact_key}'.")
+    rel_path, media_type, _, _ = spec
+    final_root = settings.output_dir / survey_id / "final_exports"
+    target = final_root / rel_path
+    if not target.is_file():
+        raise HTTPException(status_code=404, detail=f"Final export file '{target.name}' not found.")
+    safe_file = _ensure_within_base(target, final_root)
+    return FileResponse(path=str(safe_file), media_type=media_type, filename=f"{survey_id[:8]}_{safe_file.name}")
 
 
 @router.get("/surveys/{survey_id}/artifacts")

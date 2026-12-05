@@ -1,0 +1,220 @@
+# Centralized Unified 115-Column MSEDCL Business Excel Import Schema
+# Authoritative definition shared identically across HT, LT, DTC, and HT-LT Composite workbooks.
+
+version: "3.0"
+schema_status: "verified_against_data_info_provisional_for_missing_bachat_bhawan_workbooks"
+reference_files_inspected:
+  - "data info.xlsx (115 ordered columns: 1..107 + 108..114 LT additions + 115 DTC Code)"
+  - "SalasaarDTC_info.xlsx (read-only domain attribute sample)"
+missing_reference_files:
+  - "Bachat Bhawan_HT_pole_import.xlsx"
+  - "Bachat Bhawan_LT_pole_import.xlsx"
+
+safety_sensitive_default_columns:
+  - "cross_arm_condition"
+  - "pole_condition"
+  - "earth"
+  - "earthing_provided"
+  - "pole_muffing"
+  - "guarding"
+  - "anti_climbing_device"
+  - "jumper_condition"
+  - "rust_corrosion_observed"
+  - "damage_level"
+  - "maintenance_required"
+  - "safety_compliance_status"
+
+# Permanently blank business-key columns (never populated by internal asset_code / internal_asset_id)
+blank_locked_columns:
+  - "pole_number_id"
+  - "id"
+  - "nin"
+  - "asset_id"
+
+# Pending / unsupported columns that must remain empty unless verified source values exist
+blank_pending_columns:
+  - "location_code_x"
+  - "location_code_y"
+  - "altitude"
+  - "DTC Code"
+  - "previous_pole_id"
+  - "previous_pole_number"
+  - "adjacent_pole_id_prev"
+  - "adjacent_pole_id_next"
+  - "route_sequence_no"
+  - "installation_date"
+  - "feeder_id"
+  - "site_id"
+  - "dtc_master_name"
+  - "dtc_master_display_name"
+
+# Approved global defaults supported by inspected data info.xlsx (strictly tagged as business_default provenance)
+global_defaults:
+  scheme_name: "RDSS"
+  cross_arm_condition: "Rusted"
+  shared: "No"
+  pole_muffing: "No"
+  pole_condition: "Rusted"
+  guarding: "No"
+  ownership: "MSEDCL"
+  area_classification: "Urban"
+  foundation_type: "Natural"
+  base_condition: "Intact"
+  anti_climbing_device: "Not Provided"
+  jumper_condition: "OK"
+  jumper_type: "Aluminium"
+  qr_code_rfid_tag: "Not Attached"
+  pole_condition_photo: "Captured"
+  rust_corrosion_observed: "Yes"
+  damage_level: "Minor"
+  maintenance_required: "No"
+  safety_compliance_status: "OK"
+
+# Approved category-specific rules across HT, LT, DTC, and manually verified HTLT
+category_defaults:
+  HT:
+    pole_category: "HT"
+    pole_application: "HT"
+    line_type: "HT"
+    pole_height: "11m"
+    earth: "No"
+    earthing_provided: "No"
+    neutral_provided: "No"
+  LT:
+    pole_category: "LT"
+    pole_application: "LT"
+    line_type: "LT"
+    pole_height: "9m"
+    earth: "Yes"
+    earthing_provided: "Yes"
+    neutral_provided: "Yes"
+  DTC:
+    pole_category: "DTC"
+    pole_application: "DTC"
+    pole_height: "14m"
+    transformer_mounted: "Yes"
+    junction_box_fuse_set: "Yes"
+  HTLT:
+    pole_category: "HTLT"
+    pole_application: "HTLT"
+    line_type: "HTLT"
+    pole_height: "15m"
+
+columns:
+  - { header: "substation_code", data_type: "text", source: "substation_code", width: 18, number_format: "@" }
+  - { header: "feeder_code", data_type: "text", source: "feeder_code", width: 18, number_format: "@" }
+  - { header: "latitude", data_type: "float", source: "latitude", width: 16, number_format: "0.00000000" }
+  - { header: "longitude", data_type: "float", source: "longitude", width: 16, number_format: "0.00000000" }
+  - { header: "landmark", data_type: "text", width: 18 }
+  - { header: "address", data_type: "text", width: 22 }
+  - { header: "remarks", data_type: "text", width: 24 }
+  - { header: "location_code_x", data_type: "text", width: 16 }
+  - { header: "location_code_y", data_type: "text", width: 16 }
+  - { header: "previous_pole_id", data_type: "text", width: 18 }
+  - { header: "painted_pole_number", data_type: "text", width: 20 }
+  - { header: "scheme_code", data_type: "text", width: 16 }
+  - { header: "scheme_name", data_type: "text", width: 16 }
+  - { header: "pole_number_id", data_type: "text", width: 16 }
+  - { header: "pole_number_id_is_manual", data_type: "text", width: 22 }
+  - { header: "pole_number", data_type: "text", width: 16 }
+  - { header: "drone_image_reference", data_type: "text", source: "drone_image_reference", width: 32 }
+  - { header: "previous_pole_number", data_type: "text", width: 20 }
+  - { header: "shared_double_supply", data_type: "text", width: 20 }
+  - { header: "pole_category", data_type: "text", width: 16 }
+  - { header: "cut_point", data_type: "text", width: 14 }
+  - { header: "end_point", data_type: "text", width: 14 }
+  - { header: "pole_structure", data_type: "text", width: 16 }
+  - { header: "pole_support", data_type: "text", width: 16 }
+  - { header: "type_of_light_fixture_street_light", data_type: "text", width: 28 }
+  - { header: "stay_insulator", data_type: "text", width: 16 }
+  - { header: "cross_arm_type", data_type: "text", width: 16 }
+  - { header: "cross_arm_condition", data_type: "text", width: 20 }
+  - { header: "top_clamp_bracket", data_type: "text", width: 18 }
+  - { header: "number_of_cross_arms", data_type: "text", width: 20 }
+  - { header: "stay_set_provided", data_type: "text", width: 18 }
+  - { header: "street_light_fixture", data_type: "text", width: 18 }
+  - { header: "transformer_mounted", data_type: "text", width: 20 }
+  - { header: "junction_box_fuse_set", data_type: "text", width: 22 }
+  - { header: "conductor_type", data_type: "text", width: 16 }
+  - { header: "no_of_circuits", data_type: "text", width: 16 }
+  - { header: "no_of_insulators", data_type: "text", width: 16 }
+  - { header: "insulator_type", data_type: "text", width: 16 }
+  - { header: "insulator_condition", data_type: "text", width: 18 }
+  - { header: "tree_encroachment", data_type: "text", width: 18 }
+  - { header: "no_of_circuits_initial", data_type: "text", width: 20 }
+  - { header: "pole_type", data_type: "text", source: "pole_type", width: 14 }
+  - { header: "pole_height", data_type: "text", width: 14 }
+  - { header: "shared", data_type: "text", width: 12 }
+  - { header: "cable_line_placement", data_type: "text", width: 20 }
+  - { header: "earth", data_type: "text", width: 12 }
+  - { header: "pole_muffing", data_type: "text", width: 14 }
+  - { header: "pole_condition", data_type: "text", width: 16 }
+  - { header: "surveyor_remarks", data_type: "text", width: 24 }
+  - { header: "number_of_stays", data_type: "text", width: 16 }
+  - { header: "number_of_stay_insulators", data_type: "text", width: 24 }
+  - { header: "guarding", data_type: "text", width: 12 }
+  - { header: "dtc_id", data_type: "text", width: 14 }
+  - { header: "voltage_level", data_type: "text", source: "voltage_level", width: 14 }
+  - { header: "pole_application", data_type: "text", width: 16 }
+  - { header: "pole_class", data_type: "text", width: 14 }
+  - { header: "ownership", data_type: "text", width: 14 }
+  - { header: "installation_date", data_type: "text", width: 18 }
+  - { header: "area_classification", data_type: "text", width: 18 }
+  - { header: "foundation_type", data_type: "text", width: 16 }
+  - { header: "base_condition", data_type: "text", width: 16 }
+  - { header: "guy_stay_wire_condition", data_type: "text", width: 22 }
+  - { header: "earthing_provided", data_type: "text", width: 18 }
+  - { header: "earthing_resistance", data_type: "text", width: 18 }
+  - { header: "pole_number_marking", data_type: "text", width: 20 }
+  - { header: "painting_condition", data_type: "text", width: 18 }
+  - { header: "anti_climbing_device", data_type: "text", width: 20 }
+  - { header: "line_angle", data_type: "text", width: 14 }
+  - { header: "line_type", data_type: "text", width: 14 }
+  - { header: "conductor_size", data_type: "text", width: 16 }
+  - { header: "circuit_configuration", data_type: "text", width: 20 }
+  - { header: "span_length", data_type: "text", width: 14 }
+  - { header: "jumper_condition", data_type: "text", width: 16 }
+  - { header: "jumper_type", data_type: "text", width: 14 }
+  - { header: "lt_tap_off", data_type: "text", width: 14 }
+  - { header: "neutral_provided", data_type: "text", width: 16 }
+  - { header: "dgps_coordinates", data_type: "text", source: "dgps_coordinates", width: 26 }
+  - { header: "altitude", data_type: "text", width: 14 }
+  - { header: "route_sequence_no", data_type: "text", width: 18 }
+  - { header: "adjacent_pole_id_prev", data_type: "text", width: 20 }
+  - { header: "adjacent_pole_id_next", data_type: "text", width: 20 }
+  - { header: "feeder_route_name", data_type: "text", width: 20 }
+  - { header: "line_crossing_type", data_type: "text", width: 18 }
+  - { header: "crossing_details", data_type: "text", width: 18 }
+  - { header: "nearby_landmark", data_type: "text", width: 18 }
+  - { header: "qr_code_rfid_tag", data_type: "text", width: 18 }
+  - { header: "gis_feature_id", data_type: "text", width: 16 }
+  - { header: "lean_tilt_observed", data_type: "text", width: 18 }
+  - { header: "clearance_from_ground", data_type: "text", width: 22 }
+  - { header: "clearance_from_building_road", data_type: "text", width: 26 }
+  - { header: "nearby_tree_height", data_type: "text", width: 18 }
+  - { header: "pole_condition_photo", data_type: "text", width: 20 }
+  - { header: "thermography_reading", data_type: "text", width: 20 }
+  - { header: "rust_corrosion_observed", data_type: "text", width: 22 }
+  - { header: "damage_level", data_type: "text", width: 14 }
+  - { header: "maintenance_required", data_type: "text", width: 20 }
+  - { header: "maintenance_date_last", data_type: "text", width: 20 }
+  - { header: "remarks_observation", data_type: "text", width: 22 }
+  - { header: "division", data_type: "text", width: 14 }
+  - { header: "sub_division", data_type: "text", width: 14 }
+  - { header: "section", data_type: "text", width: 14 }
+  - { header: "line_staff_name", data_type: "text", width: 18 }
+  - { header: "verification_by", data_type: "text", source: "verification_by", width: 18 }
+  - { header: "verification_date", data_type: "text", source: "verification_date", width: 20 }
+  - { header: "asset_health_index", data_type: "text", width: 18 }
+  - { header: "inspection_frequency", data_type: "text", width: 20 }
+  - { header: "safety_compliance_status", data_type: "text", width: 24 }
+  # Additional columns from LT Excel (108..114)
+  - { header: "id", data_type: "text", width: 14 }
+  - { header: "nin", data_type: "text", width: 14 }
+  - { header: "asset_id", data_type: "text", width: 14 }
+  - { header: "feeder_id", data_type: "text", width: 14 }
+  - { header: "site_id", data_type: "text", width: 14 }
+  - { header: "dtc_master_name", data_type: "text", width: 20 }
+  - { header: "dtc_master_display_name", data_type: "text", width: 24 }
+  # Additional column from DTC worksheet (115)
+  - { header: "DTC Code", data_type: "text", width: 16 }

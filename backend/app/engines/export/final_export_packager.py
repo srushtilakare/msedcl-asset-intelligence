@@ -1,0 +1,453 @@
+"""Phase 9: Category-wise unified Excel, class-wise full-pole image, ZIP packaging, and reconciliation validator."""
+
+from __future__ import annotations
+
+import csv
+import json
+import re
+import shutil
+import zipfile
+from datetime import datetime, timezone
+from pathlib import Path
+from typing import Any
+
+import openpyxl
+
+from backend.app.engines.export.excel_exporter import export_technical_excel_workbook
+from backend.app.engines.export.gis_exporter import export_csv, export_geojson, export_json, export_kml
+from backend.app.engines.export.unified_schema import (
+    VALID_WORKBOOK_CATEGORIES,
+    export_unified_category_workbook,
+    load_unified_excel_schema,
+    map_asset_to_unified_row,
+    route_class_to_workbook_category,
+)
+
+
+IMAGE_SUBDIRS = ("11kv_pole", "33kv_pole", "lt_pole", "dtc", "ht_lt_composite", "all_poles")
+
+CATEGORY_WORKBOOK_META = {
+    "HT": ("HT_pole_import.xlsx", "HT_Pole_Import"),
+    "LT": ("LT_pole_import.xlsx", "LT_Pole_Import"),
+    "DTC": ("DTC_import.xlsx", "DTC_Import"),
+    "HTLT": ("HT_LT_composite_pole_import.xlsx", "HT_LT_Composite_Import"),
+}
+
+_DISALLOWED_SOURCE_BASENAMES = {
+    "top_view.jpg",
+    "top_view.jpeg",
+    "top_view.png",
+    "annotated_frame.jpg",
+    "annotated_frame.png",
+    "material_view.jpg",
+    "enhanced_view.jpg",
+}
+
+
+def _safe_slug(text: str | None, fallback: str = "survey") -> str:
+    raw = re.sub(r"[^A-Za-z0-9_-]+", "_", str(text or fallback)).strip("_")
+    return raw[:24] or fallback
+
+
+def _is_eligible_full_pole_image(path_str: str | None) -> Path | None:
+    if not path_str:
+        return None
+    p = Path(path_str)
+    if not p.is_file():
+        return None
+    low_name = p.name.lower()
+    if low_name in _DISALLOWED_SOURCE_BASENAMES or "annotated" in low_name:
+        return None
+    if any("annotated" in part.lower() for part in p.parts):
+        return None
+    return p
+
+
+def _write_zip_from_files(zip_path: Path, files_with_arcnames: list[tuple[Path, str]]) -> Path:
+    zip_path.parent.mkdir(parents=True, exist_ok=True)
+    with zipfile.ZipFile(zip_path, mode="w", compression=zipfile.ZIP_DEFLATED) as zf:
+        seen_arc: set[str] = set()
+        for src, arc in files_with_arcnames:
+            if src.is_file() and arc not in seen_arc:
+                zf.write(src, arcname=arc)
+                seen_arc.add(arc)
+    return zip_path
+
+
+def _clean_directory_contents(folder: Path) -> None:
+    if not folder.exists():
+        return
+    for item in folder.iterdir():
+        if item.is_dir():
+            shutil.rmtree(item, ignore_errors=True)
+        else:
+            item.unlink(missing_ok=True)
+
+
+def generate_final_export_package(
+    *,
+    survey_run_id: str,
+    survey_name: str,
+    out_dir: Path,
+    asset_rows: list[dict[str, Any]],
+    processing_summary: dict[str, Any],
+    source_rows: list[dict[str, Any]],
+    quality_issues: list[dict[str, Any]],
+    export_policy: str = "draft_include_proposed",
+    schema_path: str | Path | None = None,
+) -> dict[str, Any]:
+    """
+    Build clean `final_exports/` deliverables inside `out_dir`:
+    - `excel/`: 4 category `.xlsx` files sharing the identical 115-column unified schema
+    - `images/`: class-wise full-pole folders + `all_poles/` (no top-view/annotated/duplicates)
+    - `review/`: review-required & excluded asset reports
+    - `gis/`: validated GeoJSON, KML, CSV, JSON (using lon, lat without fabrication)
+    - `reports/`: processing_report, technical_report.xlsx, export_validation_report.json, mapping_provenance.jsonl
+    - `downloads/`: 9 ZIP archives (including 11kV, 33kV, combined HT, LT, DTC, HT-LT, all images, all Excels, complete package)
+    """
+    if export_policy not in {"draft_include_proposed", "approved_only"}:
+        export_policy = "draft_include_proposed"
+
+    schema = load_unified_excel_schema(schema_path)
+    expected_headers = [str(c["header"]) for c in schema["columns"]]
+    blank_locked = set(schema.get("blank_locked_columns") or [])
+
+    final_root = out_dir / "final_exports"
+    final_root.mkdir(parents=True, exist_ok=True)
+
+    # Track export version cleanly across regenerations without leaving stale artifacts inside final_exports
+    prev_val_path = final_root / "reports" / "export_validation_report.json"
+    export_version = 1
+    if prev_val_path.is_file():
+        try:
+            prev_data = json.loads(prev_val_path.read_text(encoding="utf-8"))
+            export_version = int(prev_data.get("export_version") or 1) + 1
+        except Exception:
+            export_version = 1
+
+    for sub in ("excel", "images", "review", "gis", "reports", "downloads"):
+        _clean_directory_contents(final_root / sub)
+        (final_root / sub).mkdir(parents=True, exist_ok=True)
+
+    excel_dir = final_root / "excel"
+    images_dir = final_root / "images"
+    review_dir = final_root / "review"
+    gis_dir = final_root / "gis"
+    reports_dir = final_root / "reports"
+    downloads_dir = final_root / "downloads"
+
+    for cls_sub in IMAGE_SUBDIRS:
+        (images_dir / cls_sub).mkdir(parents=True, exist_ok=True)
+
+    survey_prefix = _safe_slug(survey_run_id[:8] or survey_name, "survey")
+
+    routed_excel_rows: dict[str, list[dict[str, Any]]] = {c: [] for c in VALID_WORKBOOK_CATEGORIES}
+    class_image_counts: dict[str, int] = {k: 0 for k in IMAGE_SUBDIRS}
+    included_rows: list[dict[str, Any]] = []
+    included_asset_ids: list[str] = []
+    excluded_assets: list[dict[str, Any]] = []
+    missing_image_assets: list[str] = []
+    provenance_entries: list[dict[str, Any]] = []
+    used_filenames: set[str] = set()
+    exported_files_by_class: dict[str, list[tuple[Path, str]]] = {
+        "11kv_pole": [],
+        "33kv_pole": [],
+        "lt_pole": [],
+        "dtc": [],
+        "ht_lt_composite": [],
+        "all_poles": [],
+    }
+
+    for row in asset_rows:
+        asset_code = str(row.get("asset_id") or row.get("asset_code") or "")
+        internal_id = str(row.get("internal_asset_id") or asset_code)
+        eff_cls = str(row.get("predicted_asset_class") or row.get("predicted_class") or "").strip().lower()
+        rev_decision = str(row.get("review_decision") or "").strip().lower()
+        review_req = bool(row.get("review_required"))
+
+        # Check exclusion rules cleanly and honestly
+        excl_reason: str | None = None
+        if rev_decision == "rejected":
+            excl_reason = "rejected_by_manual_review"
+        elif not eff_cls or eff_cls not in {"11kv_pole", "33kv_pole", "lt_pole", "dtc", "ht_lt_composite"}:
+            excl_reason = "missing_or_unclassified_electrical_class"
+        elif eff_cls == "ht_lt_composite" and rev_decision not in {"approved", "corrected"} and not row.get("class_manually_verified"):
+            # Never auto-route unverified composite classifications into final composite sheet
+            excl_reason = "unverified_ht_lt_composite_requires_manual_approval"
+        elif export_policy == "approved_only" and review_req:
+            excl_reason = "pending_manual_review_under_approved_only_policy"
+
+        target_cat = route_class_to_workbook_category(eff_cls)
+        if excl_reason is not None or target_cat is None:
+            excluded_assets.append(
+                {
+                    "asset_code": asset_code,
+                    "internal_asset_id": internal_id,
+                    "effective_class": eff_cls or None,
+                    "review_required": review_req,
+                    "review_reason": row.get("review_reason"),
+                    "exclusion_reason": excl_reason or "unroutable_class",
+                }
+            )
+            continue
+
+        # Copy canonical full-pole image (never top-view / annotated / enhanced unapproved)
+        src_img = _is_eligible_full_pole_image(
+            row.get("classification_image") or row.get("pole_image") or row.get("full_view_image")
+        )
+        exported_filename: str | None = None
+        if src_img is not None:
+            ext = src_img.suffix.lower() or ".jpg"
+            base_name = f"{survey_prefix}_{_safe_slug(asset_code)}_{eff_cls}{ext}"
+            cand_name = base_name
+            suffix_idx = 2
+            while cand_name in used_filenames:
+                cand_name = f"{survey_prefix}_{_safe_slug(asset_code)}_{eff_cls}_{suffix_idx}{ext}"
+                suffix_idx += 1
+            used_filenames.add(cand_name)
+            exported_filename = cand_name
+
+            cls_dst = images_dir / eff_cls / cand_name
+            all_dst = images_dir / "all_poles" / cand_name
+            shutil.copy2(src_img, cls_dst)
+            shutil.copy2(src_img, all_dst)
+            class_image_counts[eff_cls] += 1
+            class_image_counts["all_poles"] += 1
+            exported_files_by_class[eff_cls].append((cls_dst, f"{eff_cls}/{cand_name}"))
+            exported_files_by_class["all_poles"].append((all_dst, f"all_poles/{cand_name}"))
+        else:
+            missing_image_assets.append(asset_code)
+
+        mapped_vals, field_prov = map_asset_to_unified_row(
+            row,
+            workbook_category=target_cat,
+            exported_image_filename=exported_filename,
+            schema=schema,
+        )
+        routed_excel_rows[target_cat].append(mapped_vals)
+        included_rows.append(
+            {
+                **row,
+                "final_workbook_category": target_cat,
+                "exported_image_filename": exported_filename,
+            }
+        )
+        included_asset_ids.append(internal_id)
+        provenance_entries.append(
+            {
+                "asset_code": asset_code,
+                "internal_asset_id": internal_id,
+                "workbook_category": target_cat,
+                "effective_class": eff_cls,
+                "exported_image_filename": exported_filename,
+                "provenance_by_column": field_prov,
+            }
+        )
+
+    # Write 4 unified 115-column category workbooks
+    excel_paths: dict[str, Path] = {}
+    for cat in VALID_WORKBOOK_CATEGORIES:
+        fname, sname = CATEGORY_WORKBOOK_META[cat]
+        p = export_unified_category_workbook(
+            excel_dir / fname,
+            mapped_rows=routed_excel_rows[cat],
+            sheet_name=sname,
+            schema=schema,
+        )
+        excel_paths[cat] = p
+
+    # Review summaries & unresolved inventory
+    review_rows = [r for r in asset_rows if r.get("review_required")]
+    review_csv_path = review_dir / "review_required_assets.csv"
+    with review_csv_path.open("w", encoding="utf-8", newline="") as f:
+        rw = csv.DictWriter(
+            f,
+            fieldnames=["asset_code", "effective_class", "coordinate_status", "review_required", "review_reason"],
+        )
+        rw.writeheader()
+        for r in review_rows:
+            rw.writerow(
+                {
+                    "asset_code": r.get("asset_id"),
+                    "effective_class": r.get("predicted_asset_class") or r.get("predicted_class"),
+                    "coordinate_status": r.get("coordinate_status"),
+                    "review_required": r.get("review_required"),
+                    "review_reason": r.get("review_reason"),
+                }
+            )
+
+    unresolved_path = review_dir / "unresolved_assets_summary.json"
+    unresolved_path.write_text(
+        json.dumps(
+            {
+                "survey_run_id": survey_run_id,
+                "export_policy": export_policy,
+                "total_candidate_assets": len(asset_rows),
+                "included_assets_count": len(included_rows),
+                "review_required_count": len(review_rows),
+                "excluded_assets_count": len(excluded_assets),
+                "excluded_assets": excluded_assets,
+            },
+            indent=2,
+        ),
+        encoding="utf-8",
+    )
+
+    # GIS & legacy/technical reports inside final_exports/gis & reports
+    geojson_p = export_geojson(included_rows, gis_dir / "assets.geojson")
+    kml_p = export_kml(included_rows, gis_dir / "assets.kml")
+    csv_p = export_csv(included_rows, gis_dir / "asset_inventory.csv")
+    json_p = export_json(included_rows, gis_dir / "assets.json")
+
+    tech_p = export_technical_excel_workbook(
+        reports_dir / "technical_report.xlsx",
+        asset_rows=asset_rows,
+        processing_summary=processing_summary,
+        source_files_rows=source_rows,
+        quality_issues=quality_issues,
+    )
+    proc_src = out_dir / "processing_report.json"
+    proc_dst = reports_dir / "processing_report.json"
+    if proc_src.is_file():
+        shutil.copy2(proc_src, proc_dst)
+    else:
+        proc_dst.write_text(json.dumps(processing_summary, indent=2), encoding="utf-8")
+
+    prov_jsonl = reports_dir / "mapping_provenance.jsonl"
+    with prov_jsonl.open("w", encoding="utf-8") as pfh:
+        for entry in provenance_entries:
+            pfh.write(json.dumps(entry, ensure_ascii=False) + "\n")
+
+    # Programmatic Reconciliation & Validation across written workbooks & exported images
+    header_mismatches: list[str] = []
+    blank_violations: list[str] = []
+    missing_image_refs: list[dict[str, str]] = []
+    embedded_img_workbooks: list[str] = []
+    merged_cell_workbooks: list[str] = []
+    row_counts_verified: dict[str, int] = {}
+
+    for cat, xp in excel_paths.items():
+        wb = openpyxl.load_workbook(xp, data_only=True)
+        ws = wb.active
+        actual_headers = [ws.cell(row=1, column=c).value for c in range(1, ws.max_column + 1)]
+        if actual_headers != expected_headers:
+            header_mismatches.append(cat)
+        if getattr(ws, "_images", []):
+            embedded_img_workbooks.append(cat)
+        if getattr(ws.merged_cells, "ranges", []):
+            merged_cell_workbooks.append(cat)
+
+        hdr_to_col = {h: idx for idx, h in enumerate(actual_headers, start=1)}
+        row_counts_verified[cat] = max(0, ws.max_row - 1)
+        for r_idx in range(2, ws.max_row + 1):
+            for bl in blank_locked:
+                c_i = hdr_to_col.get(bl)
+                if c_i and ws.cell(row=r_idx, column=c_i).value is not None:
+                    blank_violations.append(f"{cat}:row{r_idx}:{bl}")
+            img_ci = hdr_to_col.get("drone_image_reference")
+            img_ref = ws.cell(row=r_idx, column=img_ci).value if img_ci else None
+            if img_ref:
+                if not (images_dir / "all_poles" / str(img_ref)).is_file():
+                    missing_image_refs.append({"category": cat, "row": str(r_idx), "ref": str(img_ref)})
+        wb.close()
+
+    dup_asset_refs = len(included_asset_ids) - len(set(included_asset_ids))
+    included_unreviewed = sum(1 for r in included_rows if r.get("review_required"))
+    if len(header_mismatches) + len(blank_violations) + len(missing_image_refs) + dup_asset_refs > 0:
+        val_status = "validation_errors_detected"
+    elif export_policy == "draft_include_proposed" and (included_unreviewed > 0 or len(excluded_assets) > 0):
+        val_status = "draft_contains_unreviewed_or_excluded_assets"
+    else:
+        val_status = "validated_clean"
+
+    validation_report = {
+        "survey_run_id": survey_run_id,
+        "generated_at": datetime.now(timezone.utc).isoformat(),
+        "export_version": export_version,
+        "export_policy": export_policy,
+        "export_status": val_status,
+        "schema_version": schema.get("version"),
+        "schema_status": schema.get("schema_status"),
+        "schema_column_count": len(expected_headers),
+        "reference_files_inspected": schema.get("reference_files_inspected") or [],
+        "missing_reference_files": schema.get("missing_reference_files") or [],
+        "total_physical_asset_candidates": len(asset_rows),
+        "included_assets_count": len(included_rows),
+        "included_assets_still_requiring_review": included_unreviewed,
+        "assets_pending_review_total": len(review_rows),
+        "excluded_assets_count": len(excluded_assets),
+        "excluded_assets": excluded_assets,
+        "excel_row_counts_by_category": row_counts_verified,
+        "image_counts_by_category": class_image_counts,
+        "missing_image_source_count": len(missing_image_assets),
+        "missing_image_refs_count": len(missing_image_refs),
+        "duplicate_asset_references": dup_asset_refs,
+        "header_mismatches": header_mismatches,
+        "blank_locked_violations": blank_violations,
+        "embedded_image_workbooks": embedded_img_workbooks,
+        "merged_cell_workbooks": merged_cell_workbooks,
+        "validation_passed": val_status != "validation_errors_detected",
+        "validation_limitation": (
+            "Export reconciliation verifies structural consistency across rows, images, and schema; "
+            "zero duplicate export rows does not guarantee zero physical detection errors without ground truth."
+        ),
+    }
+    val_report_path = reports_dir / "export_validation_report.json"
+    val_report_path.write_text(json.dumps(validation_report, indent=2), encoding="utf-8")
+
+    # Build all 9 ZIP deliverable packages cleanly (strictly excluding weights/source/DB/raw videos)
+    zip_paths: dict[str, Path] = {}
+    for cls_key in ("11kv_pole", "33kv_pole", "lt_pole", "dtc", "ht_lt_composite", "all_poles"):
+        zip_paths[f"images_{cls_key}"] = _write_zip_from_files(
+            downloads_dir / f"images_{cls_key}.zip",
+            exported_files_by_class[cls_key],
+        )
+
+    zip_paths["images_ht_combined"] = _write_zip_from_files(
+        downloads_dir / "images_ht_combined.zip",
+        exported_files_by_class["11kv_pole"] + exported_files_by_class["33kv_pole"],
+    )
+
+    zip_paths["all_excel_files"] = _write_zip_from_files(
+        downloads_dir / "all_excel_files.zip",
+        [(xp, f"excel/{xp.name}") for xp in excel_paths.values()],
+    )
+
+    complete_items: list[tuple[Path, str]] = []
+    for xp in excel_paths.values():
+        complete_items.append((xp, f"excel/{xp.name}"))
+    for cls_key in ("11kv_pole", "33kv_pole", "lt_pole", "dtc", "ht_lt_composite", "all_poles"):
+        for src_p, arc in exported_files_by_class[cls_key]:
+            complete_items.append((src_p, f"images/{arc}"))
+    for g_p in (geojson_p, kml_p, csv_p, json_p):
+        complete_items.append((g_p, f"gis/{g_p.name}"))
+    complete_items.append((review_csv_path, f"review/{review_csv_path.name}"))
+    complete_items.append((unresolved_path, f"review/{unresolved_path.name}"))
+    complete_items.append((val_report_path, f"reports/{val_report_path.name}"))
+    complete_items.append((proc_dst, f"reports/{proc_dst.name}"))
+
+    zip_paths["complete_survey_deliverables"] = _write_zip_from_files(
+        downloads_dir / "complete_survey_deliverables.zip",
+        complete_items,
+    )
+
+    return {
+        "final_root": str(final_root),
+        "excel_paths": {k: str(v) for k, v in excel_paths.items()},
+        "zip_paths": {k: str(v) for k, v in zip_paths.items()},
+        "gis_paths": {
+            "geojson": str(geojson_p),
+            "kml": str(kml_p),
+            "csv": str(csv_p),
+            "json": str(json_p),
+        },
+        "reports_paths": {
+            "export_validation_report": str(val_report_path),
+            "technical_xlsx": str(tech_p),
+            "processing_report": str(proc_dst),
+            "mapping_provenance": str(prov_jsonl),
+            "review_csv": str(review_csv_path),
+            "unresolved_summary": str(unresolved_path),
+        },
+        "validation_report": validation_report,
+    }

@@ -17,6 +17,8 @@ export function ClassificationReviewPanel({ surveyId }: { surveyId: string }) {
   const [detail, setDetail] = useState<PhysicalAssetDetail | null>(null);
   const [reviewer, setReviewer] = useState("engineer");
   const [correctedClass, setCorrectedClass] = useState("11kv_pole");
+  const [correctedMaterial, setCorrectedMaterial] = useState("");
+  const [selectedFrameOverride, setSelectedFrameOverride] = useState<string>("");
   const [notes, setNotes] = useState("");
   const [msg, setMsg] = useState<string | null>(null);
   const [err, setErr] = useState<string | null>(null);
@@ -43,6 +45,8 @@ export function ClassificationReviewPanel({ surveyId }: { surveyId: string }) {
       .then((d) => {
         setDetail(d);
         if (d.predicted_class) setCorrectedClass(d.predicted_class);
+        setCorrectedMaterial(d.pole_material ? d.pole_material.toUpperCase() : "");
+        setSelectedFrameOverride("");
       })
       .catch(() => setDetail(null));
   }, [selectedId]);
@@ -50,14 +54,14 @@ export function ClassificationReviewPanel({ surveyId }: { surveyId: string }) {
   const filtered = assets.filter((a) => {
     if (filter === "review") return a.review_required;
     if (filter === "low_conf") return (a.classification_confidence ?? 0) < 0.6;
-    if (["11kv_pole", "33kv_pole", "dtc", "lt_pole"].includes(filter)) {
+    if (["11kv_pole", "33kv_pole", "dtc", "lt_pole", "ht_lt_composite"].includes(filter)) {
       return a.predicted_class === filter;
     }
     return true;
   });
 
   const submit = async (
-    decision: "approved" | "corrected" | "flagged_duplicate" | "rejected"
+    decision: "approved" | "corrected" | "flagged_duplicate" | "unresolved" | "rejected"
   ) => {
     if (!selectedId) return;
     setErr(null);
@@ -67,9 +71,17 @@ export function ClassificationReviewPanel({ surveyId }: { surveyId: string }) {
         reviewer: reviewer.trim() || "engineer",
         decision,
         reviewed_class: decision === "corrected" ? correctedClass : undefined,
+        reviewed_material:
+          decision === "corrected" && correctedMaterial ? correctedMaterial : undefined,
+        reviewed_classification_view_frame:
+          decision === "corrected" && selectedFrameOverride
+            ? Number(selectedFrameOverride)
+            : undefined,
         notes: notes.trim() || undefined,
       });
-      setMsg(`Classification review saved (${decision}). Original model prediction remains preserved in audit history.`);
+      setMsg(
+        `Review decision '${decision}' saved. Original automatic prediction stays preserved in audit history.`
+      );
       await loadList();
       const d = await assetService.getAssetDetails(selectedId);
       setDetail(d);
@@ -99,6 +111,7 @@ export function ClassificationReviewPanel({ surveyId }: { surveyId: string }) {
           { key: "33kv_pole", label: "33kV" },
           { key: "dtc", label: "DTC" },
           { key: "lt_pole", label: "LT" },
+          { key: "ht_lt_composite", label: "HT-LT Composite" },
           { key: "low_conf", label: "Low Confidence" },
           { key: "review", label: "Requires Review" },
         ].map((f) => (
@@ -167,8 +180,21 @@ export function ClassificationReviewPanel({ surveyId }: { surveyId: string }) {
                 </div>
                 <div className="space-y-3 text-xs">
                   <div>
-                    <div className="text-muted-foreground">Current Asset Class</div>
-                    <div className="font-mono text-lg font-bold">{detail.predicted_class || "—"}</div>
+                    <div className="text-muted-foreground">Current Asset Class / Material</div>
+                    <div className="font-mono text-lg font-bold">
+                      {detail.predicted_class || "—"}
+                      {detail.pole_material ? ` · ${detail.pole_material.toUpperCase()}` : ""}
+                    </div>
+                    {detail.internal_asset_id && (
+                      <div className="font-mono text-[10px] text-muted-foreground">
+                        Internal ID: {detail.internal_asset_id}
+                      </div>
+                    )}
+                    {detail.review_reason && (
+                      <div className="mt-1 rounded border border-amber-200 bg-amber-50 p-1.5 text-[11px] text-amber-900">
+                        {detail.review_reason}
+                      </div>
+                    )}
                   </div>
                   {latestCls && (
                     <div className="space-y-1.5">
@@ -202,7 +228,7 @@ export function ClassificationReviewPanel({ surveyId }: { surveyId: string }) {
                 <div className="font-semibold">Record Authorized Review Decision</div>
                 {err && <div className="text-red-600">{err}</div>}
                 {msg && <div className="text-emerald-700">{msg}</div>}
-                <div className="grid gap-2 sm:grid-cols-3">
+                <div className="grid gap-2 sm:grid-cols-2 lg:grid-cols-4">
                   <input
                     type="text"
                     value={reviewer}
@@ -219,6 +245,16 @@ export function ClassificationReviewPanel({ surveyId }: { surveyId: string }) {
                     <option value="33kv_pole">33kv_pole</option>
                     <option value="dtc">dtc</option>
                     <option value="lt_pole">lt_pole</option>
+                    <option value="ht_lt_composite">ht_lt_composite (manual)</option>
+                  </select>
+                  <select
+                    value={correctedMaterial}
+                    onChange={(e) => setCorrectedMaterial(e.target.value)}
+                    className="rounded border bg-background px-2.5 py-1.5 font-mono"
+                  >
+                    <option value="">Material: Keep Current</option>
+                    <option value="PSC">Material: PSC</option>
+                    <option value="RSJ">Material: RSJ</option>
                   </select>
                   <input
                     type="text"
@@ -228,19 +264,50 @@ export function ClassificationReviewPanel({ surveyId }: { surveyId: string }) {
                     className="rounded border bg-background px-2.5 py-1.5"
                   />
                 </div>
-                <div className="flex flex-wrap gap-2">
+                {detail.candidate_full_pole_observations &&
+                  detail.candidate_full_pole_observations.length > 1 && (
+                    <div className="flex flex-wrap items-center gap-2">
+                      <span className="text-[11px] text-muted-foreground">
+                        Switch Full-Pole Image Frame:
+                      </span>
+                      <select
+                        value={selectedFrameOverride}
+                        onChange={(e) => setSelectedFrameOverride(e.target.value)}
+                        className="rounded border bg-background px-2 py-1 font-mono text-[11px]"
+                      >
+                        <option value="">Keep Selected Canonical Image</option>
+                        {detail.candidate_full_pole_observations
+                          .filter((c) => c.crop_path)
+                          .slice(0, 8)
+                          .map((c) => (
+                            <option key={c.frame_index} value={String(c.frame_index)}>
+                              Frame #{c.frame_index} (quality {Number(c.quality_score || 0).toFixed(2)})
+                            </option>
+                          ))}
+                      </select>
+                    </div>
+                  )}
+                <div className="flex flex-wrap items-center gap-2">
                   <Button size="xs" onClick={() => void submit("approved")}>
                     Confirm Prediction
                   </Button>
                   <Button size="xs" variant="outline" onClick={() => void submit("corrected")}>
-                    Save Class Correction
+                    Save Review Corrections
                   </Button>
                   <Button size="xs" variant="outline" onClick={() => void submit("flagged_duplicate")}>
                     Flag Duplicate Pole
                   </Button>
+                  <Button size="xs" variant="outline" onClick={() => void submit("unresolved")}>
+                    Mark Unresolved
+                  </Button>
                   <Button size="xs" variant="destructive" onClick={() => void submit("rejected")}>
                     Reject
                   </Button>
+                  <Link href={`/surveys/${surveyId}?tab=exports`} className="ml-auto">
+                    <Button size="xs" variant="secondary">
+                      Go to Exports & Regenerate
+                    </Button>
+                  </Link>
                 </div>
               </div>
 

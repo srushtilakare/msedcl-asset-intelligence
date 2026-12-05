@@ -98,16 +98,25 @@ export function ProcessingMonitorPanel({
   // Lightweight polling while job is pending/running (never artificial progress!)
   useEffect(() => {
     if (!activeJob || !isRunning) return;
+    let consecutiveFailures = 0;
     const timer = window.setInterval(async () => {
       try {
         const updated = await processingService.getJob(activeJob.id);
+        consecutiveFailures = 0;
         setActiveJob(updated);
         if (updated.status !== "pending" && updated.status !== "running") {
           void loadJobs();
           onJobFinished?.();
         }
-      } catch {
-        // Ignore transient poll errors
+      } catch (err) {
+        consecutiveFailures += 1;
+        if (consecutiveFailures >= 2) {
+          setError(
+            err instanceof Error
+              ? `Backend polling interrupted (${err.message}). Reconnecting or check backend status.`
+              : "Backend connection interrupted while monitoring job."
+          );
+        }
       }
     }, 2500);
     return () => window.clearInterval(timer);
@@ -247,9 +256,14 @@ export function ProcessingMonitorPanel({
                 <Terminal className="mr-1 h-3 w-3" /> View Logs
               </Button>
               {onNavigateTab && activeJob.status === "completed" && (
-                <Button size="xs" onClick={() => onNavigateTab("video")}>
-                  <FileText className="mr-1 h-3 w-3" /> Inspect Artifacts
-                </Button>
+                <>
+                  <Button size="xs" variant="outline" onClick={() => onNavigateTab("video")}>
+                    <FileText className="mr-1 h-3 w-3" /> Inspect Artifacts
+                  </Button>
+                  <Button size="xs" onClick={() => onNavigateTab("exports")}>
+                    Final Excel & ZIP Exports
+                  </Button>
+                </>
               )}
             </div>
           </CardHeader>

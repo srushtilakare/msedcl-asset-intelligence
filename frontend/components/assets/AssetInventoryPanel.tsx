@@ -146,6 +146,7 @@ export function AssetInventoryPanel({ surveyId }: { surveyId: string }) {
               <option value="33kv_pole">33kv_pole</option>
               <option value="dtc">dtc</option>
               <option value="lt_pole">lt_pole</option>
+              <option value="ht_lt_composite">ht_lt_composite (manual)</option>
             </select>
 
             <select

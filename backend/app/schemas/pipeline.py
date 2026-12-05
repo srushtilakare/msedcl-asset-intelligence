@@ -104,6 +104,10 @@ class ProcessSurveyRequest(BaseModel):
     classification_input_policy: Literal["original_only", "enhanced_if_accepted", "benchmark_original_and_enhanced"] | None = None
     image_enhancement_max_operations: int | None = Field(default=None, ge=1, le=5)
     image_enhancement_retain_artifacts: bool | None = None
+    classification_profile: Literal["baseline", "fast", "balanced", "accuracy_priority"] | None = None
+    multi_observation_classification_enabled: bool | None = None
+    classification_max_observations: int | None = Field(default=None, ge=1, le=10)
+    classification_fusion_method: Literal["primary_only", "uniform_average", "quality_weighted", "robust_consensus"] | None = None
 
 
 class ManualReviewRequest(BaseModel):
@@ -111,13 +115,18 @@ class ManualReviewRequest(BaseModel):
 
     reviewer: str = Field(min_length=1, max_length=150)
     decision: Literal["approved", "corrected", "rejected", "flagged_duplicate", "unresolved"]
-    reviewed_class: Literal["11kv_pole", "33kv_pole", "dtc", "lt_pole"] | None = None
+    reviewed_class: Literal["11kv_pole", "33kv_pole", "dtc", "lt_pole", "ht_lt_composite"] | None = None
     reviewed_latitude: float | None = Field(default=None, ge=-90.0, le=90.0)
     reviewed_longitude: float | None = Field(default=None, ge=-180.0, le=180.0)
     reviewed_material: str | None = Field(default=None, max_length=100)
     reviewed_top_view_frame: int | None = Field(default=None, ge=0)
     reviewed_classification_view_frame: int | None = Field(default=None, ge=0)
+    reviewed_classification_image_path: str | None = Field(default=None, max_length=500)
     notes: str | None = Field(default=None, max_length=1000)
+
+
+class RegenerateExportsRequest(BaseModel):
+    export_policy: Literal["draft_include_proposed", "approved_only"] = "draft_include_proposed"
 
 
 class RuntimeSettingsUpdate(BaseModel):
@@ -153,6 +162,10 @@ class RuntimeSettingsUpdate(BaseModel):
     image_enhancement_enabled: bool | None = None
     image_enhancement_profile: Literal["disabled", "fast", "balanced", "quality_priority"] | None = None
     classification_input_policy: Literal["original_only", "enhanced_if_accepted", "benchmark_original_and_enhanced"] | None = None
+    classification_profile: Literal["baseline", "fast", "balanced", "accuracy_priority"] | None = None
+    multi_observation_classification_enabled: bool | None = None
+    classification_max_observations: int | None = Field(default=None, ge=1, le=10)
+    classification_fusion_method: Literal["primary_only", "uniform_average", "quality_weighted", "robust_consensus"] | None = None
 
 
 class StageResultResponse(BaseModel):

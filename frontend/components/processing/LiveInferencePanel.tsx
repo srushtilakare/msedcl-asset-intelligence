@@ -191,9 +191,15 @@ export function LiveInferencePanel({
           </Card>
           <Card size="sm">
             <CardHeader className="pb-1">
-              <CardDescription className="text-[11px]">Estimated Assets</CardDescription>
+              <CardDescription className="text-[11px]">
+                {live.status === "completed" && savedAssets.length > 0
+                  ? "Finalized Physical Assets"
+                  : "Estimated Live Assets"}
+              </CardDescription>
               <CardTitle className="font-mono text-base tabular-nums">
-                {live.estimated_assets}
+                {live.status === "completed" && savedAssets.length > 0
+                  ? savedAssets.length
+                  : live.estimated_assets}
               </CardTitle>
             </CardHeader>
           </Card>
