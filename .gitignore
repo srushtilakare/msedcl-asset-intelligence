@@ -37,8 +37,8 @@ data/
 *.geojson
 *.gdb/
 
-# AI models
-models/
+# AI model weights
+/models/
 *.pt
 *.pth
 *.onnx
