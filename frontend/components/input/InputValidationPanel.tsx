@@ -17,7 +17,10 @@ import { EmptyState } from "@/components/shared/EmptyState";
 import { FolderBrowserDialog } from "./FolderBrowserDialog";
 import { processingService } from "@/services/processing-service";
 import type {
+  ImageProcessingMode,
+  InputType,
   InputValidationManifest,
+  ScannedImageItem,
   SessionManifestResponse,
   VideoSrtPairItem,
 } from "@/types";
@@ -25,13 +28,24 @@ import type {
 export function InputValidationPanel({
   surveyId,
   initialFolder,
+  initialInputType,
+  initialImageMode,
+  initialRecursiveScan,
   onFolderUpdated,
 }: {
   surveyId: string;
   initialFolder: string | null;
+  initialInputType?: InputType;
+  initialImageMode?: ImageProcessingMode | null;
+  initialRecursiveScan?: boolean;
   onFolderUpdated?: () => void;
 }) {
   const [folderInput, setFolderInput] = useState(initialFolder || "");
+  const [inputType, setInputType] = useState<InputType>(initialInputType || "video_srt");
+  const [imageMode, setImageMode] = useState<ImageProcessingMode>(
+    initialImageMode || "individual_pole_images"
+  );
+  const [recursiveScan, setRecursiveScan] = useState<boolean>(initialRecursiveScan ?? true);
   const [browseOpen, setBrowseOpen] = useState(false);
   const [manifest, setManifest] = useState<InputValidationManifest | null>(null);
   const [sessions, setSessions] = useState<SessionManifestResponse | null>(null);
@@ -49,6 +63,18 @@ export function InputValidationPanel({
   useEffect(() => {
     void Promise.resolve().then(() => setFolderInput(initialFolder || ""));
   }, [initialFolder]);
+
+  useEffect(() => {
+    if (initialInputType) {
+      void Promise.resolve().then(() => setInputType(initialInputType));
+    }
+  }, [initialInputType]);
+
+  useEffect(() => {
+    if (initialImageMode) {
+      void Promise.resolve().then(() => setImageMode(initialImageMode));
+    }
+  }, [initialImageMode]);
 
   const loadExisting = useCallback(async () => {
     try {
@@ -77,13 +103,28 @@ export function InputValidationPanel({
     setError(null);
     setInfoMsg(null);
     try {
-      const updated = await processingService.registerInputFolder(surveyId, pathToUse);
+      const updated = await processingService.registerInputFolder(surveyId, pathToUse, {
+        input_type: inputType,
+        image_processing_mode: inputType === "geotagged_images" ? imageMode : undefined,
+        recursive_scan: recursiveScan,
+      });
       setFolderInput(updated.source_folder || pathToUse);
-      const scanRes = await processingService.scanInputFolder(surveyId);
-      setManifest(scanRes);
-      setInfoMsg(
-        `Folder registered and scanned: ${scanRes.summary.matched_pairs} matched pair(s), status=${scanRes.status}.`
+      const scanRes = await processingService.scanInputFolder(
+        surveyId,
+        inputType === "geotagged_images"
+          ? { recursive: recursiveScan, image_processing_mode: imageMode }
+          : undefined
       );
+      setManifest(scanRes);
+      if (scanRes.input_type === "geotagged_images") {
+        setInfoMsg(
+          `Image folder scanned: ${scanRes.summary.valid_images ?? 0} valid image(s), ${scanRes.summary.images_with_gps ?? 0} with GPS, status=${scanRes.status}.`
+        );
+      } else {
+        setInfoMsg(
+          `Folder registered and scanned: ${scanRes.summary.matched_pairs ?? 0} matched pair(s), status=${scanRes.status}.`
+        );
+      }
       onFolderUpdated?.();
     } catch (err) {
       setError(err instanceof Error ? err.message : "Folder registration or scan failed.");
@@ -97,9 +138,18 @@ export function InputValidationPanel({
     setError(null);
     setInfoMsg(null);
     try {
-      const scanRes = await processingService.scanInputFolder(surveyId);
+      const scanRes = await processingService.scanInputFolder(
+        surveyId,
+        inputType === "geotagged_images"
+          ? { recursive: recursiveScan, image_processing_mode: imageMode }
+          : undefined
+      );
       setManifest(scanRes);
-      setInfoMsg(`Re-scan completed: ${scanRes.summary.matched_pairs} matched pair(s).`);
+      if (scanRes.input_type === "geotagged_images") {
+        setInfoMsg(`Re-scan completed: ${scanRes.summary.valid_images ?? 0} valid image(s).`);
+      } else {
+        setInfoMsg(`Re-scan completed: ${scanRes.summary.matched_pairs ?? 0} matched pair(s).`);
+      }
     } catch (err) {
       setError(err instanceof Error ? err.message : "Scan failed.");
     } finally {
@@ -138,16 +188,79 @@ export function InputValidationPanel({
     page * pageSize
   );
 
+  const filteredImages = useMemo(() => {
+    const raw = manifest?.images || [];
+    const q = search.trim().toLowerCase();
+    return q
+      ? raw.filter(
+          (im) =>
+            im.filename.toLowerCase().includes(q) ||
+            (im.capture_timestamp || "").toLowerCase().includes(q)
+        )
+      : raw;
+  }, [manifest, search]);
+
+  const isImageManifest =
+    manifest?.input_type === "geotagged_images" || inputType === "geotagged_images";
+
   return (
     <div className="space-y-4">
       <Card>
         <CardHeader>
-          <CardTitle className="text-base">Drone Survey Input Folder</CardTitle>
+          <CardTitle className="text-base">
+            {inputType === "geotagged_images"
+              ? "Geotagged Pole Image Folder"
+              : "Drone Survey Input Folder"}
+          </CardTitle>
           <CardDescription className="text-xs">
-            Select or enter the local folder containing original DJI drone videos (.MP4/.MOV) and sidecar .SRT telemetry files. Original files are never modified or duplicated.
+            {inputType === "geotagged_images"
+              ? "Select or enter the local folder containing geotagged electrical pole images (.JPG/.JPEG/.PNG/.TIFF). Original images are never modified."
+              : "Select or enter the local folder containing original DJI drone videos (.MP4/.MOV) and sidecar .SRT telemetry files. Original files are never modified or duplicated."}
           </CardDescription>
         </CardHeader>
         <CardContent className="space-y-3">
+          <div className="flex flex-wrap items-center gap-3 rounded-md border bg-muted/20 p-2.5 text-xs">
+            <span className="font-semibold">Input Source Type:</span>
+            <label className="inline-flex items-center gap-1.5">
+              <input
+                type="radio"
+                name={`inputType-${surveyId}`}
+                checked={inputType === "video_srt"}
+                onChange={() => setInputType("video_srt")}
+              />
+              Video + SRT Processing
+            </label>
+            <label className="inline-flex items-center gap-1.5">
+              <input
+                type="radio"
+                name={`inputType-${surveyId}`}
+                checked={inputType === "geotagged_images"}
+                onChange={() => setInputType("geotagged_images")}
+              />
+              Geotagged Image Processing
+            </label>
+            {inputType === "geotagged_images" && (
+              <>
+                <select
+                  value={imageMode}
+                  onChange={(e) => setImageMode(e.target.value as ImageProcessingMode)}
+                  className="rounded border bg-background px-2 py-1 text-xs"
+                >
+                  <option value="individual_pole_images">Individual Pole Images (Default)</option>
+                  <option value="original_scene_images">Original Scene Images (Detect Poles)</option>
+                </select>
+                <label className="inline-flex items-center gap-1.5">
+                  <input
+                    type="checkbox"
+                    checked={recursiveScan}
+                    onChange={(e) => setRecursiveScan(e.target.checked)}
+                  />
+                  Recursive Scan
+                </label>
+              </>
+            )}
+          </div>
+
           <div className="flex flex-wrap gap-2">
             <input
               type="text"
@@ -217,6 +330,102 @@ export function InputValidationPanel({
           title="No input scan run yet"
           description="Register and scan a drone survey folder above to inspect video-SRT pairing and validation results."
         />
+      ) : isImageManifest && manifest.input_type === "geotagged_images" ? (
+        <Card>
+          <CardHeader className="flex flex-row flex-wrap items-center justify-between gap-2">
+            <div className="flex items-center gap-2">
+              <CardTitle className="text-base">Image Input Validation Summary</CardTitle>
+              <StatusBadge status={manifest.status} />
+            </div>
+            <Button size="xs" variant="outline" onClick={downloadManifest}>
+              <Download className="mr-1 h-3 w-3" /> Download Manifest
+            </Button>
+          </CardHeader>
+          <CardContent className="space-y-4">
+            <div className="grid grid-cols-2 gap-2.5 sm:grid-cols-4 lg:grid-cols-8">
+              <div className="rounded border p-2.5">
+                <div className="text-[10px] text-muted-foreground uppercase">Total Images</div>
+                <div className="text-lg font-bold tabular-nums">{manifest.summary.total_images_found ?? 0}</div>
+              </div>
+              <div className="rounded border p-2.5">
+                <div className="text-[10px] text-muted-foreground uppercase">Valid Images</div>
+                <div className="text-lg font-bold text-emerald-700 tabular-nums">{manifest.summary.valid_images ?? 0}</div>
+              </div>
+              <div className="rounded border p-2.5">
+                <div className="text-[10px] text-muted-foreground uppercase">Invalid Images</div>
+                <div className="text-lg font-bold tabular-nums">{manifest.summary.invalid_images ?? 0}</div>
+              </div>
+              <div className="rounded border p-2.5">
+                <div className="text-[10px] text-muted-foreground uppercase">With GPS</div>
+                <div className="text-lg font-bold text-emerald-700 tabular-nums">{manifest.summary.images_with_gps ?? 0}</div>
+              </div>
+              <div className="rounded border p-2.5">
+                <div className="text-[10px] text-muted-foreground uppercase">Without GPS</div>
+                <div className="text-lg font-bold text-amber-700 tabular-nums">{manifest.summary.images_without_gps ?? 0}</div>
+              </div>
+              <div className="rounded border p-2.5">
+                <div className="text-[10px] text-muted-foreground uppercase">GPS Conflicts</div>
+                <div className="text-lg font-bold tabular-nums">{manifest.summary.conflicting_metadata ?? 0}</div>
+              </div>
+              <div className="rounded border p-2.5">
+                <div className="text-[10px] text-muted-foreground uppercase">Exact Dups</div>
+                <div className="text-lg font-bold tabular-nums">{manifest.summary.exact_duplicates ?? 0}</div>
+              </div>
+              <div className="rounded border p-2.5">
+                <div className="text-[10px] text-muted-foreground uppercase">Dup Groups</div>
+                <div className="text-lg font-bold tabular-nums">{manifest.summary.possible_duplicate_groups ?? 0}</div>
+              </div>
+            </div>
+
+            <div className="relative w-64">
+              <Search className="absolute top-2 left-2.5 h-3.5 w-3.5 text-muted-foreground" />
+              <input
+                type="text"
+                value={search}
+                onChange={(e) => setSearch(e.target.value)}
+                placeholder="Filter images by filename..."
+                className="w-full rounded-md border bg-background py-1.5 pr-3 pl-8 text-xs"
+              />
+            </div>
+
+            <div className="max-h-96 overflow-auto rounded-md border">
+              <table className="w-full text-left text-xs">
+                <thead className="sticky top-0 border-b bg-muted text-[11px] text-muted-foreground uppercase">
+                  <tr>
+                    <th className="p-2 font-semibold">#</th>
+                    <th className="p-2 font-semibold">Filename</th>
+                    <th className="p-2 font-semibold">Dimensions</th>
+                    <th className="p-2 font-semibold">Latitude, Longitude</th>
+                    <th className="p-2 font-semibold">GPS Source</th>
+                    <th className="p-2 font-semibold">Capture Time</th>
+                    <th className="p-2 font-semibold">Flags</th>
+                  </tr>
+                </thead>
+                <tbody className="divide-y">
+                  {filteredImages.map((im: ScannedImageItem) => (
+                    <tr key={im.file_path} className="hover:bg-muted/30">
+                      <td className="p-2 font-mono">{im.image_index}</td>
+                      <td className="p-2 font-medium" title={im.file_path}>{im.filename}</td>
+                      <td className="p-2 font-mono">{im.width}×{im.height}</td>
+                      <td className="p-2 font-mono text-[11px]">
+                        {im.latitude !== null && im.longitude !== null
+                          ? `${im.latitude.toFixed(8)}, ${im.longitude.toFixed(8)}`
+                          : "Missing GPS"}
+                      </td>
+                      <td className="p-2 font-mono text-[11px]">{im.coordinate_source}</td>
+                      <td className="p-2 font-mono text-[11px]">{im.capture_timestamp || "—"}</td>
+                      <td className="p-2 text-[11px]">
+                        {im.gps_conflict && <span className="mr-1 rounded bg-red-100 px-1.5 py-0.5 text-red-800">GPS Conflict</span>}
+                        {im.is_exact_file_duplicate && <span className="mr-1 rounded bg-amber-100 px-1.5 py-0.5 text-amber-800">Exact Dup</span>}
+                        {!im.gps_conflict && !im.is_exact_file_duplicate && (im.has_valid_gps ? "OK" : "Manual GPS")}
+                      </td>
+                    </tr>
+                  ))}
+                </tbody>
+              </table>
+            </div>
+          </CardContent>
+        </Card>
       ) : (
         <>
           {/* Validation Summary Cards */}
@@ -234,39 +443,39 @@ export function InputValidationPanel({
               <div className="grid grid-cols-2 gap-2.5 sm:grid-cols-4 lg:grid-cols-6">
                 <div className="rounded border p-2.5">
                   <div className="text-[10px] text-muted-foreground uppercase">Videos</div>
-                  <div className="text-lg font-bold tabular-nums">{manifest.summary.total_videos}</div>
+                  <div className="text-lg font-bold tabular-nums">{manifest.summary.total_videos ?? 0}</div>
                 </div>
                 <div className="rounded border p-2.5">
                   <div className="text-[10px] text-muted-foreground uppercase">SRTs</div>
-                  <div className="text-lg font-bold tabular-nums">{manifest.summary.total_srts}</div>
+                  <div className="text-lg font-bold tabular-nums">{manifest.summary.total_srts ?? 0}</div>
                 </div>
                 <div className="rounded border p-2.5">
                   <div className="text-[10px] text-muted-foreground uppercase">Matched Pairs</div>
                   <div className="text-lg font-bold text-emerald-700 tabular-nums">
-                    {manifest.summary.matched_pairs}
+                    {manifest.summary.matched_pairs ?? 0}
                   </div>
                 </div>
                 <div className="rounded border p-2.5">
                   <div className="text-[10px] text-muted-foreground uppercase">Missing SRT / Vid</div>
                   <div className="text-lg font-bold tabular-nums">
-                    {manifest.summary.missing_srt} / {manifest.summary.missing_video}
+                    {manifest.summary.missing_srt ?? 0} / {manifest.summary.missing_video ?? 0}
                   </div>
                 </div>
                 <div className="rounded border p-2.5">
                   <div className="text-[10px] text-muted-foreground uppercase">Dup / Empty</div>
                   <div className="text-lg font-bold tabular-nums">
-                    {manifest.summary.duplicate_groups} / {manifest.summary.empty_files}
+                    {manifest.summary.duplicate_groups ?? 0} / {manifest.summary.empty_files ?? 0}
                   </div>
                 </div>
                 <div className="rounded border p-2.5">
                   <div className="text-[10px] text-muted-foreground uppercase">Total Size</div>
                   <div className="text-lg font-bold tabular-nums">
-                    {manifest.summary.total_video_size_mb} MB
+                    {manifest.summary.total_video_size_mb ?? 0} MB
                   </div>
                 </div>
               </div>
 
-              {manifest.status === "invalid" && (
+              {manifest.status === "invalid" && manifest.issues && (
                 <div className="flex items-start gap-2 rounded-md border border-red-300 bg-red-50 p-3 text-xs text-red-800">
                   <AlertTriangle className="mt-0.5 h-4 w-4 shrink-0 text-red-600" />
                   <div>

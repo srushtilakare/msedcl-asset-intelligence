@@ -166,12 +166,14 @@ export default function SettingsPage() {
                 />
               </div>
               <div>
-                <label className="mb-1 block font-medium">Detection Conf Threshold</label>
+                <label className="mb-1 block font-medium">
+                  Detection Confidence Threshold ({Math.round((form.detection_confidence_threshold ?? 0.6) * 100)}% / {(form.detection_confidence_threshold ?? 0.6).toFixed(2)})
+                </label>
                 <input
                   type="number"
                   step="0.05"
-                  min={0}
-                  max={1}
+                  min={0.25}
+                  max={0.95}
                   value={form.detection_confidence_threshold}
                   onChange={(e) =>
                     setForm({

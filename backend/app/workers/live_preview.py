@@ -400,8 +400,16 @@ class LiveInferenceStore:
             except Exception:
                 pass
 
+    def update_custom_state(self, survey_run_id: str, payload: dict[str, Any]) -> None:
+        with self._lock:
+            if not hasattr(self, "_custom_states"):
+                self._custom_states: dict[str, dict[str, Any]] = {}
+            self._custom_states[survey_run_id] = dict(payload)
+
     def get_status(self, survey_run_id: str, reports_dir: Path | None = None) -> dict[str, Any]:
         with self._lock:
+            if hasattr(self, "_custom_states") and survey_run_id in self._custom_states:
+                return dict(self._custom_states[survey_run_id])
             sess = self._sessions.get(survey_run_id)
             if sess is not None:
                 return sess.to_status_dict()

@@ -27,6 +27,7 @@ def resolve_secondary_inference_config(
     secondary_max_model_calls: int | None = None,
     secondary_max_tiles_per_frame: int | None = None,
     tile_confidence_threshold: float | None = None,
+    acceptance_confidence_threshold: float | None = None,
     exploration_budget_ratio: float | None = None,
     low_conf_threshold: float | None = None,
     small_bbox_area_ratio: float | None = None,
@@ -67,10 +68,19 @@ def resolve_secondary_inference_config(
         if secondary_max_tiles_per_frame is not None
         else int(settings.secondary_max_tiles_per_frame)
     )
+    eff_accept_conf = (
+        float(acceptance_confidence_threshold)
+        if acceptance_confidence_threshold is not None
+        else float(settings.detection_confidence_threshold)
+    )
     eff_tile_conf = (
         float(tile_confidence_threshold)
         if tile_confidence_threshold is not None
-        else float(settings.tile_confidence_threshold)
+        else (
+            float(settings.tile_confidence_threshold)
+            if settings.tile_confidence_threshold is not None
+            else eff_accept_conf
+        )
     )
     eff_explore_ratio = (
         float(exploration_budget_ratio)
@@ -670,6 +680,9 @@ def _intersection_over_smaller(box_a: list[float], box_b: list[float]) -> float:
 
 def reconcile_same_frame_detections(
     raw_candidates: list[dict[str, Any]],
+    *,
+    min_confidence: float | None = None,
+    allowed_classes: set[str] | None = None,
 ) -> dict[str, Any]:
     """
     Conservatively reconcile same-frame raw detections across standard full-frame,
@@ -691,20 +704,56 @@ def reconcile_same_frame_detections(
                 "ambiguous_candidate_count": 0,
                 "tile_boundary_truncation_count": 0,
                 "suppressed_truncated_fragments_count": 0,
+                "filtered_invalid_or_rejected_count": 0,
             },
         }
 
     indexed: list[dict[str, Any]] = []
+    filtered_out = 0
     for idx, cand in enumerate(raw_candidates):
+        conf_raw = cand.get("confidence", cand.get("detection_confidence", 0.0))
+        try:
+            conf_f = float(conf_raw)
+        except (TypeError, ValueError):
+            filtered_out += 1
+            continue
+        if not math.isfinite(conf_f) or conf_f < 0.0 or conf_f > 1.0:
+            filtered_out += 1
+            continue
+        if min_confidence is not None and conf_f < float(min_confidence):
+            filtered_out += 1
+            continue
+        cname = str(cand.get("class_name", cand.get("detected_class", "electrical_pole"))).strip().lower()
+        if allowed_classes is not None and cname not in allowed_classes:
+            filtered_out += 1
+            continue
         box = [float(v) for v in cand["bounding_box"]]
+        if len(box) != 4 or not all(math.isfinite(v) for v in box) or box[2] <= box[0] or box[3] <= box[1]:
+            filtered_out += 1
+            continue
         _, _, _, _, area = _box_metrics(box)
         item = dict(cand)
         item["raw_id"] = cand.get("raw_id") or f"raw_{idx:04d}"
         item["bounding_box"] = box
-        item["confidence"] = float(cand.get("confidence", cand.get("detection_confidence", 0.0)))
+        item["confidence"] = conf_f
         item["truncated_at_tile_edge"] = bool(cand.get("truncated_at_tile_edge", False))
         item["_area"] = area
         indexed.append(item)
+
+    if not indexed:
+        return {
+            "consolidated_candidates": [],
+            "raw_decisions": [],
+            "diagnostics": {
+                "raw_count": len(raw_candidates),
+                "reconciled_count": 0,
+                "suppressed_duplicate_count": 0,
+                "ambiguous_candidate_count": 0,
+                "tile_boundary_truncation_count": 0,
+                "suppressed_truncated_fragments_count": 0,
+                "filtered_invalid_or_rejected_count": filtered_out,
+            },
+        }
 
     trunc_total = sum(1 for c in indexed if c["truncated_at_tile_edge"])
 
@@ -875,5 +924,6 @@ def reconcile_same_frame_detections(
             "ambiguous_candidate_count": ambiguous_count,
             "tile_boundary_truncation_count": trunc_total,
             "suppressed_truncated_fragments_count": suppressed_trunc,
+            "filtered_invalid_or_rejected_count": filtered_out,
         },
     }

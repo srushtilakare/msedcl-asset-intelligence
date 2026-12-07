@@ -15,8 +15,17 @@ def _ensure_missing_columns() -> None:
     inspector = inspect(engine)
     existing_tables = set(inspector.get_table_names())
     alter_stmts: list[tuple[str, str, str]] = [
+        ("survey_runs", "input_type", "VARCHAR(32) NOT NULL DEFAULT 'video_srt'"),
+        ("survey_runs", "image_processing_mode", "VARCHAR(40)"),
+        ("survey_runs", "recursive_scan", "BOOLEAN NOT NULL DEFAULT 1"),
         ("processing_jobs", "config_json", "TEXT"),
         ("export_artifacts", "metadata_json", "TEXT"),
+        ("physical_assets", "source_type", "VARCHAR(32) NOT NULL DEFAULT 'video_srt'"),
+        ("physical_assets", "source_image_path", "TEXT"),
+        ("physical_assets", "source_image_filename", "VARCHAR(300)"),
+        ("physical_assets", "capture_timestamp", "VARCHAR(64)"),
+        ("physical_assets", "coordinate_source", "VARCHAR(64)"),
+        ("physical_assets", "coordinate_provenance_json", "TEXT"),
     ]
     with engine.begin() as conn:
         for table_name, col_name, col_type in alter_stmts:

@@ -77,7 +77,12 @@ export const surveyService = {
 
   createSurveyRun(
     workspaceId: string,
-    data: { name: string }
+    data: {
+      name: string;
+      input_type?: "video_srt" | "geotagged_images";
+      image_processing_mode?: "individual_pole_images" | "original_scene_images" | null;
+      recursive_scan?: boolean;
+    }
   ): Promise<SurveyRun> {
     return apiRequest(`/workspaces/${workspaceId}/surveys`, {
       method: "POST",

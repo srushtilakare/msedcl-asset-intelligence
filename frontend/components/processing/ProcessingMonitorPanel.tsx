@@ -19,7 +19,12 @@ import { ProcessingConfigPanel } from "./ProcessingConfigPanel";
 import { LiveInferencePanel } from "./LiveInferencePanel";
 import { processingService } from "@/services/processing-service";
 import { modelService } from "@/services/model-service";
-import type { ProcessingJob, ProcessSurveyPayload } from "@/types";
+import type {
+  ImageProcessingMode,
+  InputType,
+  ProcessingJob,
+  ProcessSurveyPayload,
+} from "@/types";
 
 const STAGE_LABELS: Record<string, string> = {
   input_scan: "1. Input Scanning & Video-SRT Pairing",
@@ -32,6 +37,15 @@ const STAGE_LABELS: Record<string, string> = {
   asset_association_and_views: "8. Physical Asset Deduplication & View Selection",
   geolocation_and_classification: "9. Geolocation, Classification & Attributes",
   export_inventory: "10. Persistence, Excel Workbook & GIS Export",
+  image_input_scan: "1. Image Folder Scanning",
+  image_validation: "2. Image Validation",
+  image_metadata_extraction: "3. EXIF / XMP Metadata Extraction",
+  image_quality_assessment: "4. Image Quality Assessment",
+  image_duplicate_check: "5. Exact & Visual Duplicate Checking",
+  image_detection_and_cropping: "6. Optional Detection & Cropping",
+  image_classification: "7. Electrical Classification (ConvNeXt)",
+  image_asset_creation: "8. Physical Asset Creation",
+  image_export_generation: "9. Unified Excel, Image & GIS Export",
 };
 
 function formatDuration(start: string | null, end: string | null): string {
@@ -45,14 +59,21 @@ function formatDuration(start: string | null, end: string | null): string {
 export function ProcessingMonitorPanel({
   surveyId,
   hasSourceFolder,
+  inputType,
+  imageProcessingMode,
+  recursiveScan,
   onJobFinished,
   onNavigateTab,
 }: {
   surveyId: string;
   hasSourceFolder: boolean;
+  inputType?: InputType;
+  imageProcessingMode?: ImageProcessingMode | null;
+  recursiveScan?: boolean;
   onJobFinished?: () => void;
   onNavigateTab?: (tab: string) => void;
 }) {
+  const isImageWorkflow = inputType === "geotagged_images";
   const [jobs, setJobs] = useState<ProcessingJob[]>([]);
   const [activeJob, setActiveJob] = useState<ProcessingJob | null>(null);
   const [modelReady, setModelReady] = useState<boolean | undefined>(undefined);
@@ -187,6 +208,9 @@ export function ProcessingMonitorPanel({
         disabled={submitting || isRunning || !hasSourceFolder}
         modelInferenceReady={modelReady}
         detectOnlyReady={detectOnlyReady}
+        inputType={inputType}
+        imageProcessingMode={imageProcessingMode}
+        recursiveScan={recursiveScan}
         onStart={handleStart}
       />
 
@@ -219,7 +243,9 @@ export function ProcessingMonitorPanel({
                 <StatusBadge status={activeJob.status} />
               </div>
               <CardDescription className="mt-0.5 font-mono text-[11px]">
-                Job ID: {activeJob.id} · Device: {activeJob.device} · Sample: 1/{activeJob.sample_interval} · Progress: {activeJob.progress_percent.toFixed(0)}%
+                {isImageWorkflow
+                  ? `Job ID: ${activeJob.id} · Device: ${activeJob.device} · Mode: Image Pipeline · Progress: ${activeJob.progress_percent.toFixed(0)}%`
+                  : `Job ID: ${activeJob.id} · Device: ${activeJob.device} · Sample: 1/${activeJob.sample_interval} · Progress: ${activeJob.progress_percent.toFixed(0)}%`}
               </CardDescription>
             </div>
 
@@ -257,8 +283,13 @@ export function ProcessingMonitorPanel({
               </Button>
               {onNavigateTab && activeJob.status === "completed" && (
                 <>
-                  <Button size="xs" variant="outline" onClick={() => onNavigateTab("video")}>
-                    <FileText className="mr-1 h-3 w-3" /> Inspect Artifacts
+                  {!isImageWorkflow && (
+                    <Button size="xs" variant="outline" onClick={() => onNavigateTab("video")}>
+                      <FileText className="mr-1 h-3 w-3" /> Inspect Artifacts
+                    </Button>
+                  )}
+                  <Button size="xs" variant="outline" onClick={() => onNavigateTab("assets")}>
+                    <FileText className="mr-1 h-3 w-3" /> View Assets
                   </Button>
                   <Button size="xs" onClick={() => onNavigateTab("exports")}>
                     Final Excel & ZIP Exports
@@ -370,7 +401,15 @@ export function ProcessingMonitorPanel({
                     </span>
                     <span>
                       Det Conf:{" "}
-                      <strong>{String(parsedCfg.detection_confidence_threshold ?? "—")}</strong>
+                      <strong>
+                        {parsedCfg.detection_confidence_threshold !== undefined
+                          ? `${Math.round(Number(parsedCfg.detection_confidence_threshold) * 100)}% (${Number(parsedCfg.detection_confidence_threshold).toFixed(2)})`
+                          : "—"}
+                      </strong>
+                    </span>
+                    <span>
+                      Filter Policy:{" "}
+                      <strong>{String(parsedCfg.detection_filtering_mode || "two_stage_collect")}</strong>
                     </span>
                     <span>
                       Video Output:{" "}
@@ -381,7 +420,112 @@ export function ProcessingMonitorPanel({
               );
             })()}
 
+            {/* Image Processing Real Metrics vs Video Config Strip */}
+            {isImageWorkflow ? (() => {
+              const stStats = (name: string): Record<string, unknown> => {
+                const st = activeJob.stages.find((s) => s.stage_name === name);
+                try {
+                  return st?.stats_json ? (JSON.parse(st.stats_json) as Record<string, unknown>) : {};
+                } catch {
+                  return {};
+                }
+              };
+              const sScan = stStats("image_input_scan");
+              const sMeta = stStats("image_metadata_extraction");
+              const sDup = stStats("image_duplicate_check");
+              const sCls = stStats("image_classification");
+              const sAsset = stStats("image_asset_creation");
+              const durSec =
+                activeJob.started_at && activeJob.completed_at
+                  ? Math.max(
+                      0.01,
+                      (new Date(activeJob.completed_at).getTime() -
+                        new Date(activeJob.started_at).getTime()) /
+                        1000
+                    )
+                  : 0;
+              const totImgs = Number(sScan.valid_images ?? sScan.total_images_found ?? 0);
+              const thr = durSec > 0 && totImgs > 0 ? (totImgs / durSec).toFixed(2) : "—";
+              const clsCounts = (sCls.classification_counts as Record<string, number>) || {};
+              return (
+                <div className="rounded-md border bg-muted/20 p-2.5 text-[11px]">
+                  <div className="mb-1.5 font-semibold text-foreground">
+                    Geotagged Image Processing Monitor
+                  </div>
+                  <div className="grid grid-cols-2 gap-2 font-mono sm:grid-cols-4">
+                    <div>Total Valid Images: <strong>{String(totImgs)}</strong></div>
+                    <div>Valid GPS: <strong>{String(sMeta.images_with_gps ?? "—")}</strong></div>
+                    <div>Missing GPS: <strong>{String(sMeta.images_without_gps ?? "—")}</strong></div>
+                    <div>Dup Consolidated: <strong>{String(sDup.exact_duplicates_consolidated ?? "—")}</strong></div>
+                    <div>Possible Dup Pairs: <strong>{String(sDup.possible_duplicate_pairs ?? "—")}</strong></div>
+                    <div>Review Required: <strong>{String(sAsset.review_required_assets ?? "—")}</strong></div>
+                    <div>Duration: <strong>{durSec > 0 ? `${durSec.toFixed(1)}s` : "—"}</strong></div>
+                    <div>Throughput: <strong>{thr} img/s</strong></div>
+                  </div>
+                  {Object.keys(clsCounts).length > 0 && (
+                    <div className="mt-2 font-mono text-[11px] text-muted-foreground">
+                      Classes:{" "}
+                      {Object.entries(clsCounts)
+                        .map(([k, v]) => `${k}=${v}`)
+                        .join(" · ")}
+                    </div>
+                  )}
+                </div>
+              );
+            })() : null}
+
             {/* Stage Breakdown Table */}
+            {(() => {
+              const detSt = activeJob.stages.find((s) => s.stage_name === "detection_and_tracking");
+              const geoSt = activeJob.stages.find((s) => s.stage_name === "geolocation_and_classification");
+              const assetSt = activeJob.stages.find((s) => s.stage_name === "asset_association_and_views");
+              let detStats: Record<string, unknown> = {};
+              let geoStats: Record<string, unknown> = {};
+              let assetStats: Record<string, unknown> = {};
+              try {
+                if (detSt?.stats_json) detStats = JSON.parse(detSt.stats_json) as Record<string, unknown>;
+                if (geoSt?.stats_json) geoStats = JSON.parse(geoSt.stats_json) as Record<string, unknown>;
+                if (assetSt?.stats_json) assetStats = JSON.parse(assetSt.stats_json) as Record<string, unknown>;
+              } catch {
+                // ignore malformed stage stats
+              }
+              const hasMetrics =
+                detStats.raw_detector_predictions !== undefined ||
+                detStats.accepted_detections !== undefined ||
+                detStats.total_detections !== undefined;
+              if (!hasMetrics) return null;
+              const rawPred = detStats.raw_detector_predictions ?? detStats.total_detections ?? "—";
+              const accDet = detStats.accepted_detections ?? detStats.total_detections ?? "—";
+              const filtLow = detStats.filtered_low_confidence_detections ?? 0;
+              const invBox = detStats.invalid_bounding_boxes ?? 0;
+              const unsupCls = detStats.unsupported_detector_classes ?? 0;
+              const supTrack = detStats.low_confidence_track_support_count ?? 0;
+              const suspHigh = geoStats.suspicious_high_confidence_candidates ?? "—";
+              const finalAssets = geoStats.final_physical_asset_candidates ?? assetStats.physical_assets ?? "—";
+              return (
+                <div className="rounded-md border bg-muted/20 p-2.5 text-[11px]">
+                  <div className="mb-1.5 flex items-center justify-between">
+                    <span className="font-semibold text-foreground">
+                      Detection Filtering vs Physical Asset Counts
+                    </span>
+                    <span className="text-[10px] text-muted-foreground">
+                      Raw predictions remain separate from deduplicated physical poles
+                    </span>
+                  </div>
+                  <div className="grid grid-cols-2 gap-2 font-mono sm:grid-cols-4">
+                    <div>Raw Predictions: <strong>{String(rawPred)}</strong></div>
+                    <div>Accepted Detections: <strong>{String(accDet)}</strong></div>
+                    <div>Filtered Low-Conf: <strong>{String(filtLow)}</strong></div>
+                    <div>Track Support (&lt;Acc): <strong>{String(supTrack)}</strong></div>
+                    <div>Invalid Boxes: <strong>{String(invBox)}</strong></div>
+                    <div>Unsupported Classes: <strong>{String(unsupCls)}</strong></div>
+                    <div>Suspicious High-Conf: <strong>{String(suspHigh)}</strong></div>
+                    <div className="text-primary">Final Pole Candidates: <strong>{String(finalAssets)}</strong></div>
+                  </div>
+                </div>
+              );
+            })()}
+
             <div className="overflow-x-auto rounded-md border">
               <table className="w-full text-left text-xs">
                 <thead className="border-b bg-muted/50 text-[11px] text-muted-foreground uppercase">
@@ -450,7 +594,7 @@ export function ProcessingMonitorPanel({
         </Card>
       )}
 
-      {activeJob && (isRunning || activeJob.mode !== "prepare_only") && (
+      {activeJob && !isImageWorkflow && (isRunning || activeJob.mode !== "prepare_only") && (
         <LiveInferencePanel surveyId={surveyId} activeJobRunning={isRunning} />
       )}
 

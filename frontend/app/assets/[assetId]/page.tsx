@@ -83,14 +83,31 @@ export default function AssetDetailPage() {
       <div className="grid gap-4 md:grid-cols-2">
         <Card>
           <CardHeader>
-            <CardTitle className="text-base">Top-View Observation (Geolocation)</CardTitle>
+            <CardTitle className="text-base">
+              {detail.source_type === "geotagged_images"
+                ? "Image Metadata & Coordinates"
+                : "Top-View Observation (Geolocation)"}
+            </CardTitle>
             <CardDescription className="text-xs">
-              Selected independently for coordinate estimation · Frame #{topObs?.frame_index ?? "—"} ·
-              Score: {topObs?.suitability_score?.toFixed(3) ?? "—"}
+              {detail.source_type === "geotagged_images"
+                ? `Source Image: ${detail.source_image_filename || detail.source_video || "—"} · Source: ${detail.coordinate_source || "—"}`
+                : `Selected independently for coordinate estimation · Frame #${topObs?.frame_index ?? "—"} · Score: ${topObs?.suitability_score?.toFixed(3) ?? "—"}`}
             </CardDescription>
           </CardHeader>
           <CardContent className="space-y-2 text-xs">
-            {!detail.top_view_image_path || missingViews.top_view ? (
+            {detail.source_type === "geotagged_images" ? (
+              <div className="space-y-1.5 rounded border bg-muted/20 p-3 font-mono text-[11px]">
+                <div>Filename: {detail.source_image_filename || "—"}</div>
+                <div>Capture Time: {detail.capture_timestamp || "Unavailable"}</div>
+                <div>
+                  Coordinates:{" "}
+                  {detail.latitude !== null && detail.longitude !== null
+                    ? `${detail.latitude.toFixed(8)}, ${detail.longitude.toFixed(8)}`
+                    : "Unavailable"}
+                </div>
+                <div>Coordinate Source: {detail.coordinate_source || "—"}</div>
+              </div>
+            ) : !detail.top_view_image_path || missingViews.top_view ? (
               <div className="flex aspect-video w-full items-center justify-center rounded border bg-muted/40 p-4 text-center text-xs text-muted-foreground">
                 No valid overhead top-view crop captured (oblique pole detections are excluded rather than substituted).
               </div>
@@ -103,7 +120,9 @@ export default function AssetDetailPage() {
               />
             )}
             <div className="font-mono text-[11px] text-muted-foreground">
-              Method: {topObs?.selection_method || "—"} | Source Frame: #{topObs?.source_frame_index ?? "—"} | Timestamp: {topObs?.playback_timestamp || "—"}
+              {detail.source_type === "geotagged_images"
+                ? `Coordinate Status: ${detail.coordinate_status}`
+                : `Method: ${topObs?.selection_method || "—"} | Source Frame: #${topObs?.source_frame_index ?? "—"} | Timestamp: ${topObs?.playback_timestamp || "—"}`}
             </div>
           </CardContent>
         </Card>
@@ -112,8 +131,9 @@ export default function AssetDetailPage() {
           <CardHeader>
             <CardTitle className="text-base">Classification-View Observation</CardTitle>
             <CardDescription className="text-xs">
-              Selected independently for electrical pole classification · Frame #{clsObs?.frame_index ?? "—"} ·
-              Score: {clsObs?.suitability_score?.toFixed(3) ?? "—"}
+              {detail.source_type === "geotagged_images"
+                ? `Orientation-corrected canonical pole image · Capture: ${detail.capture_timestamp || "—"}`
+                : `Selected independently for electrical pole classification · Frame #${clsObs?.frame_index ?? "—"} · Score: ${clsObs?.suitability_score?.toFixed(3) ?? "—"}`}
             </CardDescription>
           </CardHeader>
           <CardContent className="space-y-2 text-xs">
@@ -132,7 +152,7 @@ export default function AssetDetailPage() {
               />
             )}
             <div className="font-mono text-[11px] text-muted-foreground">
-              Method: {clsObs?.selection_method || "—"} | Source Frame: #{clsObs?.source_frame_index ?? "—"} | Det Conf: {clsObs?.detection_confidence?.toFixed(3) ?? "—"}
+              Method: {clsObs?.selection_method || (detail.source_type === "geotagged_images" ? "geotagged_image" : "—")} | Det Conf: {detail.detection_confidence?.toFixed(3) ?? "N/A (Bypassed)"}
             </div>
           </CardContent>
         </Card>
@@ -250,9 +270,14 @@ export default function AssetDetailPage() {
             <div className="flex justify-between">
               <span className="text-muted-foreground">Latitude / Longitude:</span>
               <span className="font-mono">
-                {detail.latitude?.toFixed(6) ?? "Unavailable"},{" "}
-                {detail.longitude?.toFixed(6) ?? "Unavailable"}
+                {detail.latitude !== null && detail.longitude !== null
+                  ? `${detail.latitude.toFixed(8)}, ${detail.longitude.toFixed(8)}`
+                  : "Unavailable"}
               </span>
+            </div>
+            <div className="flex items-center justify-between">
+              <span className="text-muted-foreground">Coordinate Status:</span>
+              <StatusBadge status={detail.coordinate_status} />
             </div>
             <div className="flex justify-between">
               <span className="text-muted-foreground">Method:</span>
@@ -268,6 +293,10 @@ export default function AssetDetailPage() {
             </div>
             {geo && (
               <>
+                <div className="flex justify-between">
+                  <span className="text-muted-foreground">Matched SRT Index:</span>
+                  <span className="font-mono">{geo.selected_telemetry_index ?? "—"}</span>
+                </div>
                 <div className="flex justify-between">
                   <span className="text-muted-foreground">Neighbourhood (±N):</span>
                   <span className="font-mono">±{geo.gps_neighbourhood_size}</span>

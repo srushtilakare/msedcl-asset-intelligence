@@ -534,6 +534,73 @@ class HierarchicalConvNeXtClassifierAdapter(BaseClassifierAdapter):
 
         raise ModelLoadingError(f"Unsupported classifier backend: {self._backend_kind}")
 
+    def classify_batch(
+        self,
+        images_bgr: list[np.ndarray],
+    ) -> list[ClassificationPrediction]:
+        """Run batched ConvNeXt inference using identical single-image preprocessing."""
+        if not images_bgr:
+            return []
+        if not self._loaded:
+            raise ModelLoadingError("Classifier model is not loaded.")
+        if self._custom_runner is not None or self._backend_kind not in {"pytorch_module", "torchscript"}:
+            return [self.classify(img, None) for img in images_bgr]
+
+        torch = _import_torch()
+        full_tensors = [preprocess_image_nchw(img, self.spec) for img in images_bgr]
+        batch_full = np.concatenate(full_tensors, axis=0)
+
+        use_top = bool(self.spec.supports_top_region or self.spec.requires_top_region)
+        batch_top: np.ndarray | None = None
+        if use_top and self.spec.requires_top_region:
+            top_tensors = [
+                preprocess_image_nchw(extract_top_region(img, self.spec.top_region_ratio), self.spec)
+                for img in images_bgr
+            ]
+            batch_top = np.concatenate(top_tensors, axis=0)
+
+        with torch.inference_mode():
+            t_full = torch.from_numpy(batch_full).to(self.resolved_device)
+            if batch_top is not None:
+                t_top = torch.from_numpy(batch_top).to(self.resolved_device)
+                output = self._model(t_full, t_top)
+            else:
+                output = self._model(t_full)
+
+            raw_heads: dict[str, Any] = {}
+            is_logits = True
+            if isinstance(output, dict):
+                if "probabilities" in output:
+                    vec = output["probabilities"].detach().cpu().numpy()
+                    is_logits = False
+                elif "final_logits" in output:
+                    vec = output["final_logits"].detach().cpu().numpy()
+                elif "logits" in output:
+                    vec = output["logits"].detach().cpu().numpy()
+                else:
+                    return [self.classify(img, None) for img in images_bgr]
+                for k, v in output.items():
+                    if k not in {"final_logits", "logits", "probabilities"} and hasattr(v, "detach"):
+                        raw_heads[k] = v.detach().cpu().numpy().tolist()
+            else:
+                vec = output.detach().cpu().numpy()
+
+        results: list[ClassificationPrediction] = []
+        for idx in range(len(images_bgr)):
+            sub_heads = {
+                k: (v[idx] if isinstance(v, list) and len(v) > idx else v)
+                for k, v in raw_heads.items()
+            }
+            results.append(
+                self._calibrate_and_validate(
+                    vec[idx : idx + 1],
+                    is_logits=is_logits,
+                    used_top_region=bool(batch_top is not None),
+                    raw_head_outputs=sub_heads,
+                )
+            )
+        return results
+
 
 class GenericAttributeAdapter(BaseAttributeAdapter):
     """Adapter for optional electrical asset attribute models."""

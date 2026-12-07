@@ -177,11 +177,16 @@ def map_asset_to_unified_row(
             provenance[hdr] = "survey_metadata" if v is not None else "unavailable_blank"
             continue
 
+        is_image_source = str(asset_row.get("source_type") or "") == "geotagged_images"
         if hdr == "latitude":
             values[hdr] = lat_val
             provenance[hdr] = (
                 "manual_verified" if (lat_val is not None and coord_status == "verified")
-                else ("model_or_srt_estimate" if lat_val is not None else "unavailable_blank")
+                else (
+                    ("image_metadata_exif_or_xmp" if is_image_source else "model_or_srt_estimate")
+                    if lat_val is not None
+                    else "unavailable_blank"
+                )
             )
             continue
 
@@ -189,7 +194,11 @@ def map_asset_to_unified_row(
             values[hdr] = lon_val
             provenance[hdr] = (
                 "manual_verified" if (lon_val is not None and coord_status == "verified")
-                else ("model_or_srt_estimate" if lon_val is not None else "unavailable_blank")
+                else (
+                    ("image_metadata_exif_or_xmp" if is_image_source else "model_or_srt_estimate")
+                    if lon_val is not None
+                    else "unavailable_blank"
+                )
             )
             continue
 
@@ -197,7 +206,11 @@ def map_asset_to_unified_row(
             values[hdr] = dgps_str
             provenance[hdr] = (
                 "manual_verified_coordinate_pair" if (dgps_str is not None and coord_status == "verified")
-                else ("srt_derived_coordinate_pair_not_survey_dgps" if dgps_str is not None else "unavailable_blank")
+                else (
+                    ("image_gps_coordinate_pair_not_survey_dgps" if is_image_source else "srt_derived_coordinate_pair_not_survey_dgps")
+                    if dgps_str is not None
+                    else "unavailable_blank"
+                )
             )
             continue
 

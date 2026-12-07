@@ -8,6 +8,7 @@ import statistics
 from abc import ABC, abstractmethod
 from collections import Counter
 from dataclasses import asdict, dataclass, field
+from pathlib import Path
 from typing import Any
 
 from backend.app.core.config import settings
@@ -125,9 +126,36 @@ def _find_telemetry_index(
                 if expected_sess is None or rec.get("session_id") is None or str(rec.get("session_id")) == str(expected_sess):
                     return idx
     if s_sub is not None and s_srt:
+        s_srt_name = Path(str(s_srt)).name.lower()
         for idx, rec in enumerate(telemetry_records):
+            rec_sess = rec.get("session_id")
+            if expected_sess is not None and rec_sess is not None and str(rec_sess) != str(expected_sess):
+                continue
             rec_srt = rec.get("source_srt_filename") or rec.get("source_srt")
-            if rec.get("source_subtitle_index") == s_sub and rec_srt and str(rec_srt).endswith(str(s_srt)):
+            if rec.get("source_subtitle_index") == s_sub and rec_srt:
+                rec_srt_str = str(rec_srt)
+                if Path(rec_srt_str).name.lower() == s_srt_name or rec_srt_str.endswith(str(s_srt)):
+                    return idx
+
+    # 2.5 Exact recording timestamp or source frame / FrameCnt mapping on matching session/clip
+    obs_rec_ts = obs_tel.get("original_recording_timestamp") or obs_tel.get("recording_timestamp")
+    obs_src_frame = obs.source_frame_index if obs is not None else selected_view.source_frame_index
+    obs_src_vid = Path(str(selected_view.source_video)).name.lower() if selected_view.source_video else None
+    if obs_rec_ts or obs_src_frame is not None:
+        for idx, rec in enumerate(telemetry_records):
+            rec_sess = rec.get("session_id")
+            if expected_sess is not None and rec_sess is not None and str(rec_sess) != str(expected_sess):
+                continue
+            rec_vid = Path(str(rec["source_video"])).name.lower() if rec.get("source_video") else None
+            if obs_src_vid and rec_vid and rec_vid != obs_src_vid:
+                continue
+            if obs_rec_ts and rec.get("original_recording_timestamp") == obs_rec_ts:
+                return idx
+            rec_sf = rec.get("source_frame_index")
+            rec_fc = rec.get("frame_count")
+            if obs_src_frame is not None and (
+                rec_sf == obs_src_frame or rec_fc == int(obs_src_frame) + 1
+            ):
                 return idx
 
     # 3. Timestamp bisect fallback on global_start_ms (preferring matching session/video)
@@ -538,8 +566,40 @@ def _analyze_gps_window(
             f"Dominant window coordinate differs from selected frame GPS by {center_to_dom_dist_m:.2f}m."
         )
 
-    # Conservative selection of observed source coordinate entry
-    if max_repeat_count >= 2 and (not ambiguity_reasons or len(dom_members) >= 2):
+    # Do not blindly assign a distant dominant mode across an abrupt movement/jump when anchor is valid
+    dom_diverges_across_jump = (
+        center_ok
+        and c_lat is not None
+        and c_lon is not None
+        and center_to_dom_dist_m is not None
+        and center_to_dom_dist_m > jump_thresh_m
+    )
+
+    if dom_diverges_across_jump:
+        anchor_local = [
+            p
+            for p in valid_points
+            if haversine_meters(float(c_lat), float(c_lon), p[1], p[2]) <= cluster_radius_meters
+        ]
+        if len(anchor_local) >= 2:
+            # Prefer repeated pair or anchor-closest entry inside anchor's local cluster
+            local_pair_counts = Counter((round(p[1], 8), round(p[2], 8)) for p in anchor_local)
+            top_local_key, top_local_cnt = local_pair_counts.most_common(1)[0]
+            if top_local_cnt >= 2:
+                local_matches = [
+                    p for p in anchor_local if (round(p[1], 8), round(p[2], 8)) == top_local_key
+                ]
+                chosen_local = min(local_matches, key=lambda p: p[3])
+            else:
+                chosen_local = min(anchor_local, key=lambda p: p[3])
+            rep_idx, rep_lat, rep_lon = chosen_local[0], float(chosen_local[1]), float(chosen_local[2])
+            win_sel_method = "anchor_consistent_cluster"
+            support_indices = [p[0] for p in anchor_local]
+        else:
+            rep_idx, rep_lat, rep_lon = center_idx, float(c_lat), float(c_lon)
+            win_sel_method = "anchor_consistent_fallback"
+            support_indices = [center_idx]
+    elif max_repeat_count >= 2 and (not ambiguity_reasons or len(dom_members) >= 2):
         dom_rep_pt = min(dom_members, key=lambda p: p[3])
         rep_idx, rep_lat, rep_lon = dom_rep_pt[0], float(dom_rep_pt[1]), float(dom_rep_pt[2])
         win_sel_method = "dominant_repeated_pair"
@@ -671,6 +731,43 @@ def _build_asset_provenance(
     }
 
 
+def _extract_valid_direct_coord(
+    obs_tel: dict[str, Any] | None,
+    center_rec: dict[str, Any] | None,
+) -> tuple[float, float, str] | None:
+    """Extract a valid directly matched telemetry coordinate when synchronization is valid."""
+    if obs_tel and str(obs_tel.get("telemetry_match_status") or "") != "unmatched":
+        olat, olon = obs_tel.get("latitude"), obs_tel.get("longitude")
+        if is_valid_coordinate(olat, olon):
+            return float(olat), float(olon), "observation_telemetry_direct"
+    if center_rec:
+        clat, clon = center_rec.get("latitude"), center_rec.get("longitude")
+        if is_valid_coordinate(clat, clon):
+            return float(clat), float(clon), "matched_telemetry_direct"
+    return None
+
+
+def _proxy_selected_view_from_obs(obs: Any, top_view: SelectedView) -> SelectedView:
+    """Create a proxy SelectedView referencing an alternate observation of the same asset."""
+    return SelectedView(
+        view_type="top_view",
+        frame_index=int(obs.frame_index),
+        source_frame_index=int(obs.source_frame_index),
+        timestamp_ms=float(obs.timestamp_ms),
+        playback_timestamp=str(obs.playback_timestamp),
+        source_video=str(obs.source_video),
+        bounding_box=list(obs.bounding_box),
+        detection_confidence=float(obs.detection_confidence),
+        suitability_score=float(getattr(top_view, "suitability_score", 0.3)),
+        selection_method="alternate_observation_fallback",
+        image_path=obs.crop_path,
+        evidence=dict(getattr(top_view, "evidence", {}) or {}),
+        requires_review=True,
+        review_reason=getattr(top_view, "review_reason", None),
+        is_valid_top_view=bool(getattr(top_view, "is_valid_top_view", False)),
+    )
+
+
 def estimate_pole_geolocation(
     asset: PhysicalPoleAsset,
     top_view: SelectedView,
@@ -692,9 +789,11 @@ def estimate_pole_geolocation(
     """
     Estimate pole-specific coordinates using detection-guided neighbouring GPS consistency.
 
-    Validates Phase 5B top-view eligibility, extracts boundary-safe telemetry windows,
-    evaluates paired coordinate repetition and spatial consistency using observed source
-    entries, and flags uncertainty/ambiguity without fabricating verified status.
+    Extracts boundary-safe telemetry windows around synchronized observations, evaluates
+    paired coordinate repetition and spatial consistency, applies controlled same-asset and
+    alternative-window fallbacks when primary telemetry is sparse/missing, and separates
+    coordinate availability from coordinate reliability (never discarding usable valid
+    drone coordinates solely due to missing camera orientation or heuristic top-view fallback).
     """
     n_size = int(neighbourhood_size if neighbourhood_size is not None else settings.gps_neighbourhood_frames)
     diag_wins = list(diagnostic_windows if diagnostic_windows is not None else settings.gps_diagnostic_windows)
@@ -710,29 +809,187 @@ def estimate_pole_geolocation(
         * 1000.0
     )
 
-    center_idx = _find_telemetry_index(telemetry_records, top_view, asset=asset)
+    active_view = top_view
+    center_idx = _find_telemetry_index(telemetry_records, active_view, asset=asset)
     center_rec = telemetry_records[center_idx] if center_idx is not None else None
 
-    obs = _match_observation(asset, top_view)
+    obs = _match_observation(asset, active_view)
     obs_tel = obs.telemetry if (obs is not None and isinstance(obs.telemetry, dict)) else {}
+    obs_sync_status = obs_tel.get("telemetry_match_status")
     tv_ev = top_view.evidence if isinstance(top_view.evidence, dict) else {}
     vp_level = str(tv_ev.get("viewpoint_evidence_level") or ("likely_overhead" if getattr(top_view, "is_valid_top_view", True) else "full_or_side_view"))
     valid_top = bool(getattr(top_view, "is_valid_top_view", True))
 
-    # Build provenance early so even missing_top_view / missing_telemetry preserves full context
-    provenance_base = _build_asset_provenance(asset, top_view, center_idx, center_rec, None)
+    fallback_used = False
+    fallback_reasons: list[str] = []
+    fallback_source: str | None = None
+    observed_invalid_coords = False
 
-    if center_idx is None:
+    def _run_window(c_idx: int, half_w: int) -> dict[str, Any]:
+        return _analyze_gps_window(
+            telemetry_records,
+            c_idx,
+            half_w,
+            radius_m,
+            jump_threshold_meters=jump_m,
+            ambiguity_margin=ambig_m,
+            allow_cross_clip=cross_clip_ok,
+            max_clip_gap_ms=max_gap_ms,
+            validated_clip_gaps_ms=validated_clip_gaps_ms,
+        )
+
+    primary: dict[str, Any] | None = None
+    diagnostics: dict[str, dict] = {}
+
+    if center_idx is not None and obs_sync_status != "unmatched":
+        primary = _run_window(center_idx, n_size)
+        if primary.get("invalid_or_missing_count", 0) > 0:
+            observed_invalid_coords = True
+        for w in diag_wins:
+            diagnostics[f"window_{int(w)}"] = _run_window(center_idx, int(w))
+
+    # Step F1/F2: Inspect other eligible/available observations of the SAME physical pole if primary lacks valid coords
+    primary_has_coords = (
+        primary is not None
+        and primary.get("representative_lat") is not None
+        and primary.get("representative_lon") is not None
+        and is_valid_coordinate(primary["representative_lat"], primary["representative_lon"])
+    )
+
+    if not primary_has_coords and getattr(asset, "observations", None):
+        other_obs = [
+            o
+            for o in asset.observations
+            if obs is None or (o.frame_index != obs.frame_index or str(o.source_video) != str(obs.source_video))
+        ]
+
+        def _alt_obs_rank(o: Any) -> tuple:
+            o_tel = o.telemetry if isinstance(o.telemetry, dict) else {}
+            unmatched = 1 if str(o_tel.get("telemetry_match_status") or "") == "unmatched" else 0
+            has_coords = 0 if is_valid_coordinate(o_tel.get("latitude"), o_tel.get("longitude")) else 1
+            bw = max(1.0, float(o.bounding_box[2]) - float(o.bounding_box[0])) if len(o.bounding_box) == 4 else 1.0
+            bh = max(1.0, float(o.bounding_box[3]) - float(o.bounding_box[1])) if len(o.bounding_box) == 4 else 1.0
+            aspect = bh / bw
+            non_compact = 0 if aspect <= 1.65 else 1
+            tdiff = abs(float(o.timestamp_ms) - float(top_view.timestamp_ms))
+            return (unmatched, has_coords, non_compact, tdiff, int(o.frame_index))
+
+        for alt_o in sorted(other_obs, key=_alt_obs_rank):
+            alt_tel = alt_o.telemetry if isinstance(alt_o.telemetry, dict) else {}
+            if str(alt_tel.get("telemetry_match_status") or "") == "unmatched":
+                continue
+            alt_view = _proxy_selected_view_from_obs(alt_o, top_view)
+            alt_idx = _find_telemetry_index(telemetry_records, alt_view, asset=asset)
+            if alt_idx is not None:
+                alt_prim = _run_window(alt_idx, n_size)
+                if alt_prim.get("invalid_or_missing_count", 0) > 0:
+                    observed_invalid_coords = True
+                if (
+                    alt_prim.get("representative_lat") is not None
+                    and alt_prim.get("representative_lon") is not None
+                    and is_valid_coordinate(alt_prim["representative_lat"], alt_prim["representative_lon"])
+                ):
+                    active_view = alt_view
+                    obs = alt_o
+                    obs_tel = alt_tel
+                    obs_sync_status = obs_tel.get("telemetry_match_status")
+                    center_idx = alt_idx
+                    center_rec = telemetry_records[center_idx]
+                    primary = alt_prim
+                    primary_has_coords = True
+                    fallback_used = True
+                    fallback_source = "alternate_asset_observation_window"
+                    fallback_reasons.append(
+                        f"Primary frame {top_view.frame_index} lacked valid neighbouring GPS; "
+                        f"used synchronized observation frame {alt_o.frame_index} of {asset.asset_id} requiring review."
+                    )
+                    diagnostics = {f"window_{int(w)}": _run_window(center_idx, int(w)) for w in diag_wins}
+                    break
+
+    # Step F4/F5: Inspect controlled alternative windows [5, 15, 30, 60] safely when primary ±N lacks valid GPS
+    if not primary_has_coords and center_idx is not None and obs_sync_status != "unmatched":
+        alt_window_sizes = sorted({int(w) for w in (diag_wins or [5, 15, 30, 60]) if int(w) > 0 and int(w) != n_size})
+        for w in alt_window_sizes:
+            cand_win = diagnostics.get(f"window_{w}") or _run_window(center_idx, w)
+            cand_lat, cand_lon = cand_win.get("representative_lat"), cand_win.get("representative_lon")
+            if not is_valid_coordinate(cand_lat, cand_lon):
+                continue
+            # Safety guard against pulling coordinates from an unrelated distant pole interval
+            step_m = float(cand_win.get("max_consecutive_step_meters") or 0.0)
+            span_m = float(cand_win.get("path_span_meters") or 0.0)
+            max_safe_span = max(max_disp_m * 3.0, jump_m * 2.0)
+            if step_m >= jump_m or span_m > max_safe_span:
+                continue
+            primary = cand_win
+            primary_has_coords = True
+            fallback_used = True
+            fallback_source = f"alternative_window_{w}"
+            fallback_reasons.append(
+                f"Primary +-{n_size} telemetry window lacked valid GPS; used bounded +-{w} window fallback requiring review."
+            )
+            break
+
+    # Step F6: Direct synchronized telemetry coordinate fallback (if window helpers still had no coord)
+    direct_coord = None
+    if not primary_has_coords:
+        direct_coord = _extract_valid_direct_coord(obs_tel, center_rec)
+        if direct_coord is not None:
+            dlat, dlon, dsrc = direct_coord
+            fallback_used = True
+            fallback_source = dsrc
+            fallback_reasons.append(
+                "Only a valid directly matched telemetry entry was available without neighbouring support; requires review."
+            )
+            if primary is None:
+                primary = {
+                    "window_size_requested": n_size,
+                    "actual_window_size": 1,
+                    "window_indices": [center_idx] if center_idx is not None else [],
+                    "window_selection_method": "direct_entry_fallback",
+                    "entries_inspected": 1,
+                    "valid_gps_count": 1,
+                    "invalid_or_missing_count": 0,
+                    "center_entry_has_valid_gps": True,
+                    "center_to_representative_distance_m": 0.0,
+                    "representative_lat": dlat,
+                    "representative_lon": dlon,
+                    "selected_source_telemetry_index": center_idx,
+                    "repeat_count": 1,
+                    "repetition_ratio": 1.0,
+                    "unique_pair_count": 1,
+                    "cluster_size": 1,
+                    "dispersion_meters": 0.0,
+                    "path_span_meters": 0.0,
+                    "max_consecutive_step_meters": 0.0,
+                    "spatial_pattern": "direct_entry_only",
+                    "ambiguity_reasons": [],
+                    "competing_candidates": [],
+                    "crossed_validated_clip_boundary": False,
+                    "boundary_restrictions": [],
+                }
+            else:
+                primary["representative_lat"] = dlat
+                primary["representative_lon"] = dlon
+                primary["window_selection_method"] = "direct_entry_fallback"
+                primary["selected_source_telemetry_index"] = center_idx
+                primary["repeat_count"] = max(1, int(primary.get("repeat_count") or 1))
+                primary["cluster_size"] = max(1, int(primary.get("cluster_size") or 1))
+            primary_has_coords = True
+
+    provenance_base = _build_asset_provenance(asset, active_view, center_idx, center_rec, primary)
+
+    # Check if genuinely no valid synchronized coordinate exists anywhere for this asset
+    if center_idx is None and not primary_has_coords:
         return GeolocationResult(
             asset_id=asset.asset_id,
             latitude=None,
             longitude=None,
             coordinate_method="neighbouring_gps_consistency",
             coordinate_status="unavailable",
-            coordinate_evidence_status="missing_telemetry" if valid_top else "missing_top_view",
-            selected_frame_index=top_view.frame_index,
+            coordinate_evidence_status="missing_telemetry",
+            selected_frame_index=active_view.frame_index,
             selected_telemetry_index=None,
-            source_video=top_view.source_video,
+            source_video=active_view.source_video,
             source_srt=None,
             gps_neighbourhood_size=n_size,
             gps_repeat_count=0,
@@ -742,51 +999,23 @@ def estimate_pole_geolocation(
             coordinate_quality_score=0.0,
             review_required=True,
             review_reason=(
-                "No suitable overhead top-view observation and synchronized telemetry unavailable."
-                if not valid_top
-                else "Synchronized telemetry entry unavailable for selected top-view frame."
+                "Synchronized telemetry entry unavailable across asset observations."
+                if valid_top
+                else "No suitable overhead top-view observation and synchronized telemetry unavailable across asset observations."
             ),
             supporting_evidence={
                 "valid_top_view": valid_top,
                 "viewpoint_evidence_level": vp_level,
                 "provenance": provenance_base,
-                "coordinate_evidence_status": "missing_telemetry" if valid_top else "missing_top_view",
+                "coordinate_evidence_status": "missing_telemetry",
             },
         )
 
-    assert center_rec is not None
-    source_srt = center_rec.get("source_srt") or center_rec.get("source_srt_filename")
+    source_srt = (center_rec.get("source_srt") or center_rec.get("source_srt_filename")) if center_rec else None
+    provenance_full = _build_asset_provenance(asset, active_view, center_idx, center_rec, primary)
 
-    primary = _analyze_gps_window(
-        telemetry_records,
-        center_idx,
-        n_size,
-        radius_m,
-        jump_threshold_meters=jump_m,
-        ambiguity_margin=ambig_m,
-        allow_cross_clip=cross_clip_ok,
-        max_clip_gap_ms=max_gap_ms,
-        validated_clip_gaps_ms=validated_clip_gaps_ms,
-    )
-    diagnostics: dict[str, dict] = {}
-    for w in diag_wins:
-        diagnostics[f"window_{int(w)}"] = _analyze_gps_window(
-            telemetry_records,
-            center_idx,
-            int(w),
-            radius_m,
-            jump_threshold_meters=jump_m,
-            ambiguity_margin=ambig_m,
-            allow_cross_clip=cross_clip_ok,
-            max_clip_gap_ms=max_gap_ms,
-            validated_clip_gaps_ms=validated_clip_gaps_ms,
-        )
-
-    provenance_full = _build_asset_provenance(asset, top_view, center_idx, center_rec, primary)
-
-    # Check explicitly unmatched observation sync
-    obs_sync_status = obs_tel.get("telemetry_match_status")
-    if obs_sync_status == "unmatched":
+    # Check explicitly unmatched observation sync when no fallback observation provided valid telemetry
+    if obs_sync_status == "unmatched" and not primary_has_coords:
         return GeolocationResult(
             asset_id=asset.asset_id,
             latitude=None,
@@ -794,18 +1023,18 @@ def estimate_pole_geolocation(
             coordinate_method="neighbouring_gps_consistency",
             coordinate_status="unavailable",
             coordinate_evidence_status="missing_telemetry",
-            selected_frame_index=top_view.frame_index,
+            selected_frame_index=active_view.frame_index,
             selected_telemetry_index=center_idx,
-            source_video=top_view.source_video,
+            source_video=active_view.source_video,
             source_srt=source_srt,
             gps_neighbourhood_size=n_size,
-            gps_repeat_count=primary["repeat_count"],
-            gps_cluster_size=primary["cluster_size"],
-            gps_dispersion_meters=primary["dispersion_meters"],
+            gps_repeat_count=primary["repeat_count"] if primary else 0,
+            gps_cluster_size=primary["cluster_size"] if primary else 0,
+            gps_dispersion_meters=primary["dispersion_meters"] if primary else None,
             top_view_suitability=top_view.suitability_score,
             coordinate_quality_score=0.0,
             review_required=True,
-            review_reason="Top-view observation telemetry synchronization is marked unmatched.",
+            review_reason="Top-view observation telemetry synchronization is marked unmatched and no alternate observation has valid telemetry.",
             diagnostic_windows=diagnostics,
             supporting_evidence={
                 "primary_window": primary,
@@ -816,48 +1045,11 @@ def estimate_pole_geolocation(
             },
         )
 
-    # Reject forced coordinates when Phase 5B found no eligible top-view observation
-    if not valid_top or vp_level in {"full_or_side_view", "unknown_viewpoint"}:
-        cand_lat = primary["representative_lat"]
-        cand_lon = primary["representative_lon"]
-        return GeolocationResult(
-            asset_id=asset.asset_id,
-            latitude=None,
-            longitude=None,
-            coordinate_method="neighbouring_gps_consistency",
-            coordinate_status="unavailable",
-            coordinate_evidence_status="missing_top_view",
-            selected_frame_index=top_view.frame_index,
-            selected_telemetry_index=center_idx,
-            source_video=top_view.source_video,
-            source_srt=source_srt,
-            gps_neighbourhood_size=n_size,
-            gps_repeat_count=primary["repeat_count"],
-            gps_cluster_size=primary["cluster_size"],
-            gps_dispersion_meters=primary["dispersion_meters"],
-            top_view_suitability=top_view.suitability_score,
-            coordinate_quality_score=round(min(0.35, 0.25 * float(top_view.suitability_score)), 4),
-            review_required=True,
-            review_reason=(
-                top_view.review_reason
-                or f"No valid overhead top-view observation ({vp_level}); coordinate assignment withheld for review."
-            ),
-            diagnostic_windows=diagnostics,
-            supporting_evidence={
-                "primary_window": primary,
-                "valid_top_view": False,
-                "viewpoint_evidence_level": vp_level,
-                "unassigned_fallback_candidate": [cand_lat, cand_lon] if cand_lat is not None and cand_lon is not None else None,
-                "provenance": provenance_full,
-                "coordinate_evidence_status": "missing_top_view",
-                "note": "Drone GPS near non-overhead fallback frame retained in diagnostics only; coordinates not assigned.",
-            },
-        )
-
+    assert primary is not None
     lat = primary["representative_lat"]
     lon = primary["representative_lon"]
     if lat is None or lon is None or not is_valid_coordinate(lat, lon):
-        ev_status = "invalid_coordinate" if primary["invalid_or_missing_count"] > 0 else "missing_telemetry"
+        ev_status = "invalid_coordinate" if (observed_invalid_coords or primary["invalid_or_missing_count"] > 0) else "missing_telemetry"
         return GeolocationResult(
             asset_id=asset.asset_id,
             latitude=None,
@@ -865,9 +1057,9 @@ def estimate_pole_geolocation(
             coordinate_method="neighbouring_gps_consistency",
             coordinate_status="unavailable",
             coordinate_evidence_status=ev_status,
-            selected_frame_index=top_view.frame_index,
+            selected_frame_index=active_view.frame_index,
             selected_telemetry_index=center_idx,
-            source_video=top_view.source_video,
+            source_video=active_view.source_video,
             source_srt=source_srt,
             gps_neighbourhood_size=n_size,
             gps_repeat_count=0,
@@ -876,7 +1068,11 @@ def estimate_pole_geolocation(
             top_view_suitability=top_view.suitability_score,
             coordinate_quality_score=0.0,
             review_required=True,
-            review_reason="No valid paired GPS coordinates in neighbouring telemetry window.",
+            review_reason=(
+                "GPS coordinates in telemetry window were invalid and no fallback coordinate succeeded."
+                if ev_status == "invalid_coordinate"
+                else "No valid paired GPS coordinates in neighbouring telemetry window or same-asset fallbacks."
+            ),
             diagnostic_windows=diagnostics,
             supporting_evidence={
                 "primary_window": primary,
@@ -898,16 +1094,25 @@ def estimate_pole_geolocation(
     review_reasons: list[str] = []
     ambiguous_reasons: list[str] = []
 
-    if top_view.requires_review:
+    non_top_view_fallback = (not valid_top) or (vp_level in {"full_or_side_view", "unknown_viewpoint", "oblique_top_view"})
+    if not valid_top:
+        review_reasons.append(
+            top_view.review_reason
+            or f"No confirmed overhead top-view ({vp_level}); used best available observation fallback requiring review."
+        )
+    elif top_view.requires_review:
         review_reasons.append(top_view.review_reason or "Low top-view suitability for geolocation.")
+
+    if fallback_reasons:
+        review_reasons.extend(fallback_reasons)
 
     if bool(obs_tel.get("ambiguous_match", False)):
         ambiguous_reasons.append("Frame-to-telemetry match is marked ambiguous.")
 
-    poles_in_frame = (frame_pole_counts or {}).get(top_view.frame_index, 1)
+    poles_in_frame = (frame_pole_counts or {}).get(active_view.frame_index, 1)
     if poles_in_frame > 1 and method == "neighbouring_gps_consistency":
         ambiguous_reasons.append(
-            f"Multiple poles ({poles_in_frame}) visible in selected frame {top_view.frame_index}; "
+            f"Multiple poles ({poles_in_frame}) visible in selected frame {active_view.frame_index}; "
             "drone GPS alone cannot separate individual pole positions."
         )
 
@@ -955,6 +1160,7 @@ def estimate_pole_geolocation(
     single_obs_cap = 0.65 if len(asset.observations) <= 1 else 1.0
     multi_pole_penalty = 0.70 if poles_in_frame > 1 and method == "neighbouring_gps_consistency" else 1.0
     ambig_penalty = 0.75 if ambiguous_reasons else 1.0
+    fallback_penalty = 0.60 if (non_top_view_fallback or fallback_used) else 1.0
 
     raw_score = (
         0.35 * top_view.suitability_score
@@ -967,7 +1173,7 @@ def estimate_pole_geolocation(
             0.0,
             min(
                 single_obs_cap,
-                raw_score * assoc_factor * multi_pole_penalty * ambig_penalty,
+                raw_score * assoc_factor * multi_pole_penalty * ambig_penalty * fallback_penalty,
             ),
         ),
         4,
@@ -976,6 +1182,13 @@ def estimate_pole_geolocation(
     if ambiguous_reasons:
         evidence_status = "ambiguous_coordinate"
         compat_status = "requires_review"
+    elif (
+        non_top_view_fallback
+        or fallback_used
+        or primary.get("window_selection_method") in {"single_entry_fallback", "direct_entry_fallback"}
+    ):
+        evidence_status = "fallback_coordinate_estimate"
+        compat_status = "requires_review"
     elif all_reasons:
         evidence_status = "estimated_requires_review"
         compat_status = "requires_review"
@@ -983,11 +1196,16 @@ def estimate_pole_geolocation(
         evidence_status = "supported_drone_coordinate_estimate"
         compat_status = "estimated"
 
-    review_required = bool(all_reasons)
+    review_required = bool(all_reasons or evidence_status != "supported_drone_coordinate_estimate")
 
     # Preserve source precision (round conservatively only to 8 decimals / ~1 mm without truncating 6-7 dp GPS)
     out_lat = round(float(lat), 8)
     out_lon = round(float(lon), 8)
+
+    cam_orient = provenance_full.get("camera_orientation")
+    has_camera_orientation = isinstance(cam_orient, dict) and any(
+        cam_orient.get(k) is not None for k in ("gimbal_pitch", "gimbal_roll", "gimbal_yaw")
+    )
 
     return GeolocationResult(
         asset_id=asset.asset_id,
@@ -996,9 +1214,9 @@ def estimate_pole_geolocation(
         coordinate_method=method,
         coordinate_status=compat_status,
         coordinate_evidence_status=evidence_status,
-        selected_frame_index=top_view.frame_index,
+        selected_frame_index=active_view.frame_index,
         selected_telemetry_index=center_idx,
-        source_video=top_view.source_video,
+        source_video=active_view.source_video,
         source_srt=source_srt,
         gps_neighbourhood_size=n_size,
         gps_repeat_count=primary["repeat_count"],
@@ -1015,6 +1233,9 @@ def estimate_pole_geolocation(
             "top_view_selection_method": top_view.selection_method,
             "viewpoint_evidence_level": vp_level,
             "valid_top_view": valid_top,
+            "fallback_used": fallback_used,
+            "fallback_source": fallback_source,
+            "non_top_view_fallback": non_top_view_fallback,
             "supporting_observations": len(asset.observations),
             "coordinate_evidence_status": evidence_status,
             "available_evidence": [
@@ -1024,14 +1245,14 @@ def estimate_pole_geolocation(
                     "synchronized_telemetry": center_idx is not None,
                     "repeated_gps_pair": primary["repeat_count"] >= 2,
                     "spatial_cluster": primary["cluster_size"] >= 2,
-                    "camera_orientation": provenance_full.get("camera_orientation") is not None,
+                    "camera_orientation": has_camera_orientation,
                 }.items()
                 if v
             ],
             "missing_evidence": [
                 k
                 for k, v in {
-                    "camera_orientation": provenance_full.get("camera_orientation") is None,
+                    "camera_orientation": not has_camera_orientation,
                     "camera_intrinsics": True,
                     "ground_survey_dgps_reference": True,
                 }.items()

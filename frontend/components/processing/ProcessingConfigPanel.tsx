@@ -6,7 +6,12 @@ import { Card, CardContent, CardDescription, CardHeader, CardTitle } from "@/com
 import { Button } from "@/components/ui/button";
 import { modelService } from "@/services/model-service";
 import { processingService } from "@/services/processing-service";
-import type { ProcessSurveyPayload, SamplingEstimateResponse } from "@/types";
+import type {
+  ImageProcessingMode,
+  InputType,
+  ProcessSurveyPayload,
+  SamplingEstimateResponse,
+} from "@/types";
 
 const TARGET_FPS_OPTIONS: Array<{ label: string; value: number; mode: "fixed_fps" | "all_frames" }> = [
   { label: "0.5 FPS (1 frame / 2s)", value: 0.5, mode: "fixed_fps" },
@@ -32,8 +37,12 @@ const FALLBACK_DEFAULTS: ProcessSurveyPayload = {
   annotated_video_timing_mode: "source_duration",
   annotated_video_segment_frames: 10,
   logical_merge_only: false,
-  detection_confidence_threshold: 0.35,
+  detection_confidence_threshold: 0.6,
+  detection_candidate_collection_threshold: 0.25,
+  detection_filtering_mode: "two_stage_collect",
   classification_confidence_threshold: 0.6,
+  tracker_low_conf_threshold: 0.35,
+  tracker_allow_low_confidence_new_tracks: false,
   detection_image_size: 1280,
   crop_padding: 0.05,
   max_duration_seconds: null,
@@ -48,6 +57,10 @@ const FALLBACK_DEFAULTS: ProcessSurveyPayload = {
   top_view_min_suitability_score: 0.45,
   tracker_max_age_frames: 30,
   tracker_iou_threshold: 0.3,
+  tracklet_association_enabled: true,
+  asset_grouping_auto_merge_enabled: true,
+  candidate_verification_enabled: true,
+  accuracy_profile: "balanced",
   enable_optional_attributes: true,
 };
 
@@ -56,16 +69,34 @@ export function ProcessingConfigPanel({
   disabled,
   modelInferenceReady,
   detectOnlyReady,
+  inputType,
+  imageProcessingMode,
+  recursiveScan,
   onStart,
 }: {
   surveyId?: string;
   disabled?: boolean;
   modelInferenceReady?: boolean;
   detectOnlyReady?: boolean;
+  inputType?: InputType;
+  imageProcessingMode?: ImageProcessingMode | null;
+  recursiveScan?: boolean;
   onStart: (payload: ProcessSurveyPayload) => void;
 }) {
+  const isImageWorkflow = inputType === "geotagged_images";
   const [defaults, setDefaults] = useState<ProcessSurveyPayload>(FALLBACK_DEFAULTS);
-  const [config, setConfig] = useState<ProcessSurveyPayload>(FALLBACK_DEFAULTS);
+  const [config, setConfig] = useState<ProcessSurveyPayload>({
+    ...FALLBACK_DEFAULTS,
+    input_type: inputType || "video_srt",
+    image_processing_mode: imageProcessingMode || "individual_pole_images",
+    recursive_scan: recursiveScan ?? true,
+    image_gps_extraction_enabled: true,
+    image_duplicate_check_enabled: true,
+    image_verification_enabled: true,
+    image_detection_enabled: (imageProcessingMode || "individual_pole_images") === "original_scene_images",
+    image_batch_size: 8,
+    image_enhancement_enabled: false,
+  });
   const [estimate, setEstimate] = useState<SamplingEstimateResponse | null>(null);
   const [showAdvanced, setShowAdvanced] = useState(false);
   const [validationError, setValidationError] = useState<string | null>(null);
@@ -85,7 +116,14 @@ export function ProcessingConfigPanel({
           annotated_video_resolution: rc.annotated_video_resolution ?? "720p",
           annotated_video_timing_mode: rc.annotated_video_timing_mode ?? "source_duration",
           logical_merge_only: Boolean(rc.logical_merge_only),
-          detection_confidence_threshold: rc.detection_confidence_threshold ?? 0.35,
+          detection_confidence_threshold: rc.detection_confidence_threshold ?? 0.6,
+          detection_candidate_collection_threshold: rc.detection_candidate_collection_threshold ?? 0.25,
+          detection_filtering_mode: rc.detection_filtering_mode ?? "two_stage_collect",
+          tracker_low_conf_threshold: rc.tracker_existing_track_support_threshold ?? 0.35,
+          tracker_allow_low_confidence_new_tracks: rc.tracker_allow_low_confidence_new_tracks ?? false,
+          accuracy_profile: rc.accuracy_profile ?? "balanced",
+          tracklet_association_enabled: rc.tracklet_association_enabled ?? true,
+          asset_grouping_auto_merge_enabled: rc.asset_grouping_auto_merge_enabled ?? true,
           classification_confidence_threshold: rc.classification_min_confidence ?? 0.6,
           session_max_temporal_gap_seconds: rc.session_max_temporal_gap_seconds ?? 120,
           session_max_spatial_gap_meters: rc.session_max_spatial_gap_meters ?? 500,
@@ -97,13 +135,24 @@ export function ProcessingConfigPanel({
           enable_optional_attributes: rc.enable_optional_attributes ?? true,
         };
         setDefaults(loaded);
-        setConfig(loaded);
+        setConfig((prev) => ({
+          ...loaded,
+          input_type: prev.input_type || inputType || "video_srt",
+          image_processing_mode: imageProcessingMode || prev.image_processing_mode || "individual_pole_images",
+          recursive_scan: recursiveScan ?? prev.recursive_scan ?? true,
+          image_gps_extraction_enabled: prev.image_gps_extraction_enabled ?? true,
+          image_duplicate_check_enabled: prev.image_duplicate_check_enabled ?? true,
+          image_verification_enabled: prev.image_verification_enabled ?? true,
+          image_detection_enabled: (imageProcessingMode || prev.image_processing_mode || "individual_pole_images") === "original_scene_images",
+          image_batch_size: prev.image_batch_size ?? 8,
+          image_enhancement_enabled: false,
+        }));
       })
       .catch(() => {});
-  }, []);
+  }, [inputType, imageProcessingMode, recursiveScan]);
 
   useEffect(() => {
-    if (!surveyId) return;
+    if (!surveyId || isImageWorkflow) return;
     processingService
       .getSamplingEstimate(surveyId, {
         target_sampling_fps: config.target_sampling_fps,
@@ -116,6 +165,7 @@ export function ProcessingConfigPanel({
       .catch(() => setEstimate(null));
   }, [
     surveyId,
+    isImageWorkflow,
     config.target_sampling_fps,
     config.sampling_mode,
     config.sample_interval,
@@ -124,18 +174,26 @@ export function ProcessingConfigPanel({
   ]);
 
   const triggerRun = (mode: "prepare_only" | "detect_only" | "full") => {
-    if (
-      (config.detection_confidence_threshold ?? 0) < 0 ||
-      (config.detection_confidence_threshold ?? 0) > 1 ||
-      (config.classification_confidence_threshold ?? 0) < 0 ||
-      (config.classification_confidence_threshold ?? 0) > 1
-    ) {
-      setValidationError("Confidence thresholds must be between 0.0 and 1.0.");
+    const detConf = config.detection_confidence_threshold ?? 0.6;
+    const clsConf = config.classification_confidence_threshold ?? 0.6;
+    if (!Number.isFinite(detConf) || detConf < 0.25 || detConf > 0.95) {
+      setValidationError("Detection confidence threshold must be between 25% (0.25) and 95% (0.95).");
+      return;
+    }
+    if (!Number.isFinite(clsConf) || clsConf < 0 || clsConf > 1) {
+      setValidationError("Classification confidence threshold must be between 0.0 and 1.0.");
       return;
     }
     setValidationError(null);
     onStart({
       ...config,
+      ...(isImageWorkflow
+        ? {
+            input_type: "geotagged_images",
+            image_processing_mode: config.image_processing_mode || "individual_pole_images",
+            recursive_scan: config.recursive_scan ?? true,
+          }
+        : {}),
       mode,
       prepare_only: mode === "prepare_only",
     });
@@ -164,6 +222,10 @@ export function ProcessingConfigPanel({
       detection_image_size: 960,
       max_duration_seconds: null,
       max_frames: null,
+      accuracy_profile: "balanced",
+      tracklet_association_enabled: true,
+      asset_grouping_auto_merge_enabled: true,
+      candidate_verification_enabled: true,
     }));
     setValidationError(null);
   };
@@ -176,6 +238,10 @@ export function ProcessingConfigPanel({
       detection_image_size: 1280,
       max_duration_seconds: null,
       max_frames: null,
+      accuracy_profile: "experimental_accuracy_improvement",
+      tracklet_association_enabled: true,
+      asset_grouping_auto_merge_enabled: true,
+      candidate_verification_enabled: true,
     }));
     setValidationError(null);
   };
@@ -187,11 +253,16 @@ export function ProcessingConfigPanel({
     <Card>
       <CardHeader className="flex flex-row flex-wrap items-center justify-between gap-2">
         <div>
-          <CardTitle className="text-base">Processing Mode & Parameters</CardTitle>
+          <CardTitle className="text-base">
+            {isImageWorkflow ? "Geotagged Image Processing Configuration" : "Processing Mode & Parameters"}
+          </CardTitle>
           <CardDescription className="text-xs">
-            Choose Preparation Only (no AI weights), Detection Only (RT-DETR + Tracking + Crops + GPS), or Complete Automation (Full Classification & Excel/GIS).
+            {isImageWorkflow
+              ? "Configure individual pole images (bypass RT-DETR) or original scene detection, EXIF/XMP GPS extraction, duplicate checking, and ConvNeXt classification."
+              : "Choose Preparation Only (no AI weights), Detection Only (RT-DETR + Tracking + Crops + GPS), or Complete Automation (Full Classification & Excel/GIS)."}
           </CardDescription>
         </div>
+        {!isImageWorkflow && (
         <div className="flex flex-wrap items-center gap-1.5">
           <Button type="button" size="xs" variant="outline" onClick={applyCpuSmokePreset} title="1 FPS, 640px, 15s cap — CPU smoke test only; does not prove full pole coverage.">
             <Cpu className="mr-1 h-3 w-3" /> Quick Test (1 FPS / 640px)
@@ -214,6 +285,7 @@ export function ProcessingConfigPanel({
             <RotateCcw className="mr-1 h-3 w-3" /> Reset Defaults
           </Button>
         </div>
+        )}
       </CardHeader>
 
       <CardContent className="space-y-4">
@@ -222,6 +294,127 @@ export function ProcessingConfigPanel({
             {validationError}
           </div>
         )}
+
+        {isImageWorkflow ? (
+          <div className="space-y-4">
+            <div className="grid gap-3 sm:grid-cols-2 lg:grid-cols-4">
+              <div>
+                <label className="mb-1 block text-xs font-medium">Image Mode</label>
+                <select
+                  value={config.image_processing_mode || "individual_pole_images"}
+                  onChange={(e) => {
+                    const m = e.target.value as ImageProcessingMode;
+                    setConfig({
+                      ...config,
+                      image_processing_mode: m,
+                      image_detection_enabled: m === "original_scene_images",
+                    });
+                  }}
+                  className="w-full rounded-md border bg-background px-2.5 py-1.5 text-xs"
+                >
+                  <option value="individual_pole_images">Individual Pole Images (Default)</option>
+                  <option value="original_scene_images">Original Scene Images (Detect Poles)</option>
+                </select>
+              </div>
+              <div>
+                <label className="mb-1 block text-xs font-medium">Inference Device & Batch Size</label>
+                <div className="flex gap-1.5">
+                  <select
+                    value={config.device}
+                    onChange={(e) => setConfig({ ...config, device: e.target.value })}
+                    className="w-1/2 rounded-md border bg-background px-2 py-1.5 text-xs"
+                  >
+                    <option value="cpu">CPU</option>
+                    <option value="cuda">CUDA GPU</option>
+                    <option value="auto">Auto</option>
+                  </select>
+                  <input
+                    type="number"
+                    min={1}
+                    max={64}
+                    value={config.image_batch_size ?? 8}
+                    onChange={(e) => setConfig({ ...config, image_batch_size: Number(e.target.value) || 8 })}
+                    title="Classification batch size"
+                    className="w-1/2 rounded-md border bg-background px-2 py-1.5 text-xs"
+                  />
+                </div>
+              </div>
+              <div>
+                <label className="mb-1 block text-xs font-medium">Classification Min Conf</label>
+                <input
+                  type="number"
+                  step="0.05"
+                  min={0}
+                  max={1}
+                  value={config.classification_confidence_threshold ?? 0.6}
+                  onChange={(e) =>
+                    setConfig({ ...config, classification_confidence_threshold: Number(e.target.value) })
+                  }
+                  className="w-full rounded-md border bg-background px-2.5 py-1.5 text-xs"
+                />
+              </div>
+              {config.image_detection_enabled && (
+                <div>
+                  <label className="mb-1 block text-xs font-medium">Scene Detection Acceptance Conf</label>
+                  <input
+                    type="number"
+                    step="0.05"
+                    min={0.25}
+                    max={0.95}
+                    value={config.detection_confidence_threshold ?? 0.6}
+                    onChange={(e) =>
+                      setConfig({ ...config, detection_confidence_threshold: Number(e.target.value) })
+                    }
+                    className="w-full rounded-md border bg-background px-2.5 py-1.5 text-xs"
+                  />
+                </div>
+              )}
+            </div>
+            <div className="flex flex-wrap gap-4 rounded-md border bg-muted/20 p-3 text-xs">
+              <label className="inline-flex items-center gap-1.5">
+                <input
+                  type="checkbox"
+                  checked={config.recursive_scan ?? true}
+                  onChange={(e) => setConfig({ ...config, recursive_scan: e.target.checked })}
+                />
+                Recursive Subfolder Scan
+              </label>
+              <label className="inline-flex items-center gap-1.5">
+                <input
+                  type="checkbox"
+                  checked={config.image_gps_extraction_enabled ?? true}
+                  onChange={(e) => setConfig({ ...config, image_gps_extraction_enabled: e.target.checked })}
+                />
+                Extract EXIF / DJI XMP GPS
+              </label>
+              <label className="inline-flex items-center gap-1.5">
+                <input
+                  type="checkbox"
+                  checked={config.image_duplicate_check_enabled ?? true}
+                  onChange={(e) => setConfig({ ...config, image_duplicate_check_enabled: e.target.checked })}
+                />
+                Check Exact & Visual Duplicates
+              </label>
+              <label className="inline-flex items-center gap-1.5">
+                <input
+                  type="checkbox"
+                  checked={config.image_verification_enabled ?? true}
+                  onChange={(e) => setConfig({ ...config, image_verification_enabled: e.target.checked })}
+                />
+                Optional Verification Cues
+              </label>
+              <label className="inline-flex items-center gap-1.5">
+                <input
+                  type="checkbox"
+                  checked={Boolean(config.image_enhancement_enabled)}
+                  onChange={(e) => setConfig({ ...config, image_enhancement_enabled: e.target.checked })}
+                />
+                Optional Enhancement (Off by Default)
+              </label>
+            </div>
+          </div>
+        ) : (
+        <>
 
         {/* Basic Settings */}
         <div className="grid gap-3 sm:grid-cols-2 lg:grid-cols-4">
@@ -317,18 +510,23 @@ export function ProcessingConfigPanel({
           </div>
 
           <div>
-            <label className="mb-1 block text-xs font-medium">Det / Cls Confidence Thresholds</label>
+            <label className="mb-1 block text-xs font-medium">
+              Detection Confidence Threshold{" "}
+              <span className="font-mono text-[11px] text-primary">
+                ({Math.round((config.detection_confidence_threshold ?? 0.6) * 100)}% / {(config.detection_confidence_threshold ?? 0.6).toFixed(2)})
+              </span>
+            </label>
             <div className="flex gap-1.5">
               <input
                 type="number"
                 step="0.05"
-                min={0}
-                max={1}
-                value={config.detection_confidence_threshold ?? 0.35}
+                min={0.25}
+                max={0.95}
+                value={config.detection_confidence_threshold ?? 0.6}
                 onChange={(e) =>
                   setConfig({ ...config, detection_confidence_threshold: Number(e.target.value) })
                 }
-                title="Detection confidence threshold"
+                title="Detection acceptance confidence threshold (0.25–0.95, default 0.60)"
                 className="w-1/2 rounded-md border bg-background px-2 py-1.5 text-xs"
               />
               <input
@@ -347,6 +545,9 @@ export function ProcessingConfigPanel({
                 className="w-1/2 rounded-md border bg-background px-2 py-1.5 text-xs"
               />
             </div>
+            <p className="mt-1 text-[10px] leading-tight text-muted-foreground">
+              Higher confidence thresholds reduce weak detections but may also miss genuine electrical poles.
+            </p>
           </div>
         </div>
 
@@ -597,6 +798,36 @@ export function ProcessingConfigPanel({
                 </label>
               </div>
               <div>
+                <label className="mb-1 block text-[11px] font-medium">Detection Filtering Mode</label>
+                <select
+                  value={config.detection_filtering_mode || "two_stage_collect"}
+                  onChange={(e) =>
+                    setConfig({
+                      ...config,
+                      detection_filtering_mode: e.target.value as "two_stage_collect" | "strict_inference",
+                    })
+                  }
+                  className="w-full rounded border bg-background px-2 py-1 text-xs"
+                >
+                  <option value="two_stage_collect">Two-Stage (Collect 0.25 + Support &ge;0.35)</option>
+                  <option value="strict_inference">Strict Inference Threshold Only</option>
+                </select>
+              </div>
+              <div>
+                <label className="mb-1 block text-[11px] font-medium">Existing Track Support Min</label>
+                <input
+                  type="number"
+                  min={0.25}
+                  max={0.95}
+                  step="0.05"
+                  value={config.tracker_low_conf_threshold ?? 0.35}
+                  onChange={(e) =>
+                    setConfig({ ...config, tracker_low_conf_threshold: Number(e.target.value) })
+                  }
+                  className="w-full rounded border bg-background px-2 py-1 text-xs"
+                />
+              </div>
+              <div>
                 <label className="mb-1 block text-[11px] font-medium">
                   Enhancement Profile (Experimental)
                 </label>
@@ -641,9 +872,56 @@ export function ProcessingConfigPanel({
                   <option value="accuracy_priority">Accuracy Priority (Up to 5 Views)</option>
                 </select>
               </div>
+              <div>
+                <label className="mb-1 block text-[11px] font-medium">
+                  Accuracy & Association Profile
+                </label>
+                <select
+                  value={config.accuracy_profile || "baseline"}
+                  onChange={(e) => {
+                    const prof = e.target.value as "baseline" | "balanced" | "experimental_accuracy_improvement";
+                    setConfig({
+                      ...config,
+                      accuracy_profile: prof,
+                      tracklet_association_enabled: prof !== "baseline",
+                      asset_grouping_auto_merge_enabled: prof !== "baseline",
+                      candidate_verification_enabled: true,
+                    });
+                  }}
+                  className="w-full rounded border bg-background px-2 py-1 text-xs"
+                >
+                  <option value="baseline">Baseline (Tracklet Off)</option>
+                  <option value="balanced">Balanced (Tracklet On)</option>
+                  <option value="experimental_accuracy_improvement">Experimental Accuracy Improvement</option>
+                </select>
+              </div>
+              <div className="flex flex-col justify-end gap-1 pb-1 sm:col-span-2">
+                <label className="inline-flex items-center gap-2 text-xs">
+                  <input
+                    type="checkbox"
+                    checked={Boolean(config.tracklet_association_enabled)}
+                    onChange={(e) =>
+                      setConfig({ ...config, tracklet_association_enabled: e.target.checked })
+                    }
+                  />
+                  Enable Fragmented Tracklet Association
+                </label>
+                <label className="inline-flex items-center gap-2 text-xs">
+                  <input
+                    type="checkbox"
+                    checked={Boolean(config.asset_grouping_auto_merge_enabled)}
+                    onChange={(e) =>
+                      setConfig({ ...config, asset_grouping_auto_merge_enabled: e.target.checked })
+                    }
+                  />
+                  Enable Conflict-Safe Auto-Merge (Experimental)
+                </label>
+              </div>
             </div>
           )}
         </div>
+        </>
+        )}
 
         {/* 3 Mode Trigger Actions */}
         <div className="flex flex-wrap items-center gap-2.5 pt-1">

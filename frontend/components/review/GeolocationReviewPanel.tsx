@@ -170,21 +170,29 @@ export function GeolocationReviewPanel({ surveyId }: { surveyId: string }) {
         <div className="grid gap-4 lg:grid-cols-3">
           <Card>
             <CardHeader>
-              <CardTitle className="text-sm">Selected Top-View Evidence</CardTitle>
+              <CardTitle className="text-sm">
+                {selectedAsset.source_type === "geotagged_images"
+                  ? "Selected Image Geolocation Evidence"
+                  : "Selected Top-View Evidence"}
+              </CardTitle>
               <CardDescription className="text-[11px]">
-                Global Frame #{selectedAsset.global_frame_index ?? "—"} · Method:{" "}
-                {selectedAsset.coordinate_method || "—"}
+                {selectedAsset.source_type === "geotagged_images"
+                  ? `Image: ${selectedAsset.source_image_filename || selectedAsset.source_video || "—"} · Method: ${selectedAsset.coordinate_method || "—"}`
+                  : `Global Frame #${selectedAsset.global_frame_index ?? "—"} · Method: ${selectedAsset.coordinate_method || "—"}`}
               </CardDescription>
             </CardHeader>
             <CardContent className="space-y-3 text-xs">
               {failedTopViewIds[selectedAsset.id] ? (
                 <div className="flex aspect-square w-full items-center justify-center rounded-md border bg-muted/40 p-4 text-center text-xs text-muted-foreground">
-                  No valid overhead top-view crop captured for {selectedAsset.asset_code}. Inspect full asset dossier for oblique views.
+                  No valid preview crop available for {selectedAsset.asset_code}. Inspect full asset dossier for views.
                 </div>
               ) : (
                 <img
-                  src={assetService.getAssetImageUrl(selectedAsset.id, "top_view")}
-                  alt={`${selectedAsset.asset_code} top view`}
+                  src={assetService.getAssetImageUrl(
+                    selectedAsset.id,
+                    selectedAsset.source_type === "geotagged_images" ? "classification_view" : "top_view"
+                  )}
+                  alt={`${selectedAsset.asset_code} view`}
                   onError={() =>
                     setFailedTopViewIds((prev) => ({ ...prev, [selectedAsset.id]: true }))
                   }
@@ -195,9 +203,14 @@ export function GeolocationReviewPanel({ surveyId }: { surveyId: string }) {
                 <div className="flex justify-between">
                   <span className="text-muted-foreground">Representative GPS:</span>
                   <span className="font-mono">
-                    {selectedAsset.latitude?.toFixed(6) ?? "—"},{" "}
-                    {selectedAsset.longitude?.toFixed(6) ?? "—"}
+                    {selectedAsset.latitude !== null && selectedAsset.longitude !== null
+                      ? `${selectedAsset.latitude.toFixed(8)}, ${selectedAsset.longitude.toFixed(8)}`
+                      : "Unavailable"}
                   </span>
+                </div>
+                <div className="flex items-center justify-between">
+                  <span className="text-muted-foreground">Coordinate Status:</span>
+                  <StatusBadge status={selectedAsset.coordinate_status} />
                 </div>
                 <div className="flex justify-between">
                   <span className="text-muted-foreground">Quality / Dispersion:</span>
@@ -275,10 +288,17 @@ export function GeolocationReviewPanel({ surveyId }: { surveyId: string }) {
             <Card>
               <CardHeader>
                 <CardTitle className="text-sm">
-                  Neighbouring SRT Telemetry Entries (±{windowSize})
+                  {selectedAsset.source_type === "geotagged_images"
+                    ? "Image EXIF / XMP Metadata Candidates"
+                    : `Neighbouring SRT Telemetry Entries (±${windowSize})`}
                 </CardTitle>
               </CardHeader>
               <CardContent>
+                {selectedAsset.source_type === "geotagged_images" && geoCtx?.coordinate_provenance ? (
+                  <pre className="max-h-72 overflow-auto rounded-md border bg-muted/20 p-3 font-mono text-[11px]">
+                    {JSON.stringify(geoCtx.coordinate_provenance, null, 2)}
+                  </pre>
+                ) : (
                 <div className="max-h-72 overflow-auto rounded-md border">
                   <table className="w-full text-left text-xs">
                     <thead className="sticky top-0 border-b bg-muted text-[10px] text-muted-foreground uppercase">
@@ -305,8 +325,8 @@ export function GeolocationReviewPanel({ surveyId }: { surveyId: string }) {
                             {e.relative_entry >= 0 ? `+${e.relative_entry}` : e.relative_entry}
                           </td>
                           <td className="p-2">{e.frame_index ?? "—"}</td>
-                          <td className="p-2">{e.latitude?.toFixed(6) ?? "—"}</td>
-                          <td className="p-2">{e.longitude?.toFixed(6) ?? "—"}</td>
+                          <td className="p-2">{e.latitude?.toFixed(8) ?? "—"}</td>
+                          <td className="p-2">{e.longitude?.toFixed(8) ?? "—"}</td>
                           <td className="p-2">{e.distance_from_selected_m?.toFixed(2) ?? "—"}</td>
                           <td className="p-2">
                             {e.is_selected_center
@@ -320,6 +340,7 @@ export function GeolocationReviewPanel({ surveyId }: { surveyId: string }) {
                     </tbody>
                   </table>
                 </div>
+                )}
               </CardContent>
             </Card>
           </div>

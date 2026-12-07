@@ -17,15 +17,35 @@ export const processingService = {
     return apiRequest(`/filesystem/browse${query}`);
   },
 
-  registerInputFolder(surveyId: string, folderPath: string): Promise<SurveyRun> {
+  registerInputFolder(
+    surveyId: string,
+    folderPath: string,
+    options?: {
+      input_type?: "video_srt" | "geotagged_images";
+      image_processing_mode?: "individual_pole_images" | "original_scene_images";
+      recursive_scan?: boolean;
+    }
+  ): Promise<SurveyRun> {
     return apiRequest(`/surveys/${surveyId}/input-folder`, {
       method: "POST",
-      body: JSON.stringify({ folder_path: folderPath }),
+      body: JSON.stringify({
+        folder_path: folderPath,
+        ...(options?.input_type ? { input_type: options.input_type } : {}),
+        ...(options?.image_processing_mode ? { image_processing_mode: options.image_processing_mode } : {}),
+        ...(options?.recursive_scan !== undefined ? { recursive_scan: options.recursive_scan } : {}),
+      }),
     });
   },
 
-  scanInputFolder(surveyId: string): Promise<InputValidationManifest> {
-    return apiRequest(`/surveys/${surveyId}/scan`, { method: "POST" });
+  scanInputFolder(
+    surveyId: string,
+    params?: { recursive?: boolean; image_processing_mode?: string }
+  ): Promise<InputValidationManifest> {
+    const sp = new URLSearchParams();
+    if (params?.recursive !== undefined) sp.set("recursive", String(params.recursive));
+    if (params?.image_processing_mode) sp.set("image_processing_mode", params.image_processing_mode);
+    const qs = sp.toString() ? `?${sp.toString()}` : "";
+    return apiRequest(`/surveys/${surveyId}/scan${qs}`, { method: "POST" });
   },
 
   getInputValidation(surveyId: string): Promise<InputValidationManifest> {

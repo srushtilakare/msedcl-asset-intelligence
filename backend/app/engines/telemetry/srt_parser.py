@@ -159,6 +159,16 @@ def _parse_recording_timestamp(clean_text: str) -> str | None:
     return None
 
 
+def _pop_first_key(fields: dict[str, str], keys: tuple[str, ...]) -> str | None:
+    """Return the first non-empty matching alias value while consuming all aliases."""
+    found: str | None = None
+    for alias in keys:
+        val = fields.pop(alias, None)
+        if found is None and val is not None and str(val).strip() != "":
+            found = val
+    return found
+
+
 def _parse_block(lines: list[str], block_num: int) -> tuple[SrtEntry | None, str | None]:
     raw_text = "\n".join(lines).strip()
     if not raw_text:
@@ -200,14 +210,23 @@ def _parse_block(lines: list[str], block_num: int) -> tuple[SrtEntry | None, str
 
     fields: dict[str, str] = {}
     for block_match in BRACKET_BLOCK_PATTERN.finditer(clean_text):
-        segment = block_match.group(1)
+        segment = block_match.group(1).strip()
+        prefix_match = re.match(r"^(drone|gimbal)\s*:\s*(.+)$", segment, re.IGNORECASE)
+        if prefix_match:
+            prefix = prefix_match.group(1).strip().lower()
+            inner_segment = prefix_match.group(2)
+            for kv_match in KEY_VAL_PATTERN.finditer(inner_segment):
+                sub_key = kv_match.group(1).strip().lower()
+                val = kv_match.group(2).strip()
+                fields[f"{prefix}_{sub_key}"] = val
+            continue
         for kv_match in KEY_VAL_PATTERN.finditer(segment):
             key = kv_match.group(1).strip().lower()
             val = kv_match.group(2).strip()
             fields[key] = val
 
-    latitude = _parse_float(fields.pop("latitude", None) or fields.pop("lat", None))
-    longitude = _parse_float(fields.pop("longitude", None) or fields.pop("lon", None) or fields.pop("lng", None))
+    latitude = _parse_float(_pop_first_key(fields, ("latitude", "lattitude", "lat")))
+    longitude = _parse_float(_pop_first_key(fields, ("longitude", "longtitude", "long", "lon", "lng")))
     rel_alt = _parse_float(fields.pop("rel_alt", None))
     abs_alt = _parse_float(fields.pop("abs_alt", None))
 

@@ -286,7 +286,8 @@ def test_clip_session_boundaries_zero_vs_one_based_and_diagnostic_windows():
 def test_missing_top_view_ambiguous_sync_and_altitude_safety():
     tel = _make_tel_series([(19.837214, 75.869283)] * 13)
 
-    # Full/side fallback (is_valid_top_view=False) -> NO forced coordinate assignment, asset preserved
+    # Full/side fallback (is_valid_top_view=False) with valid synchronized GPS -> preserves valid fallback
+    # coordinate while honestly flagging fallback status & requiring review!
     asset_no_tv, view_no_tv = _asset_and_view(
         "POLE-NOTV",
         6,
@@ -296,11 +297,28 @@ def test_missing_top_view_ambiguous_sync_and_altitude_safety():
         vp_level="full_or_side_view",
     )
     geo_no_tv = estimate_pole_geolocation(asset_no_tv, view_no_tv, tel)
-    assert geo_no_tv.latitude is None and geo_no_tv.longitude is None
-    assert geo_no_tv.coordinate_status == "unavailable"
-    assert geo_no_tv.coordinate_evidence_status == "missing_top_view"
+    assert geo_no_tv.latitude == 19.837214 and geo_no_tv.longitude == 75.869283
+    assert geo_no_tv.coordinate_status == "requires_review"
+    assert geo_no_tv.coordinate_evidence_status == "fallback_coordinate_estimate"
+    assert geo_no_tv.review_required is True
+    assert geo_no_tv.supporting_evidence["valid_top_view"] is False
+    assert geo_no_tv.supporting_evidence["non_top_view_fallback"] is True
     assert geo_no_tv.selected_telemetry_index == 6  # Context preserved for review endpoint
     assert geo_no_tv.supporting_evidence["provenance"]["drone_telemetry_preserved"]["relative_altitude"] == 25.0
+
+    # Genuinely unavailable telemetry with non-valid top view -> unavailable
+    asset_no_tel, view_no_tel = _asset_and_view(
+        "POLE-NOTEL",
+        6,
+        650.0,
+        matched_tel_idx=None,
+        valid_top=False,
+        vp_level="full_or_side_view",
+    )
+    geo_no_tel = estimate_pole_geolocation(asset_no_tel, view_no_tel, [])
+    assert geo_no_tel.latitude is None and geo_no_tel.longitude is None
+    assert geo_no_tel.coordinate_status == "unavailable"
+    assert geo_no_tel.coordinate_evidence_status == "missing_telemetry"
 
     # Ambiguous telemetry synchronization -> ambiguous_coordinate
     asset_amb, view_amb = _asset_and_view(

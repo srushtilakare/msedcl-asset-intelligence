@@ -384,3 +384,162 @@ test("Hydration-safe stores match SSR server snapshots and preserve persisted su
     }
   }
 });
+
+test("Detection confidence threshold UI bounds, helper text, monitor metrics, and payload propagation", async () => {
+  const cfgSrc = fs.readFileSync(
+    path.join(FRONTEND_ROOT, "components/processing/ProcessingConfigPanel.tsx"),
+    "utf8"
+  );
+  assert.ok(cfgSrc.includes("Detection Confidence Threshold"));
+  assert.ok(cfgSrc.includes("min={0.25}"));
+  assert.ok(cfgSrc.includes("max={0.95}"));
+  assert.ok(cfgSrc.includes('step="0.05"'));
+  assert.ok(cfgSrc.includes("Higher confidence thresholds reduce weak detections but may also miss genuine electrical poles."));
+
+  const monSrc = fs.readFileSync(
+    path.join(FRONTEND_ROOT, "components/processing/ProcessingMonitorPanel.tsx"),
+    "utf8"
+  );
+  assert.ok(monSrc.includes("Detection Filtering vs Physical Asset Counts"));
+  assert.ok(monSrc.includes("Filtered Low-Conf"));
+  assert.ok(monSrc.includes("Unsupported Classes"));
+  assert.ok(monSrc.includes("Final Pole Candidates"));
+
+  const { processingService } = await import("../services/processing-service.ts");
+  const origFetch = globalThis.fetch;
+  let sentPayload = null;
+  globalThis.fetch = createMockFetch([
+    [
+      "POST http://127.0.0.1:8000/api/v1/surveys/run-1/process",
+      (_url, opts) => {
+        sentPayload = JSON.parse(opts.body);
+        return {
+          status: 200,
+          body: {
+            id: "job-1",
+            survey_run_id: "run-1",
+            mode: "full",
+            status: "pending",
+            device: "cpu",
+            sample_interval: 1,
+            config_json: JSON.stringify(sentPayload),
+            current_stage: null,
+            progress_percent: 0,
+            cancel_requested: false,
+            error_message: null,
+            started_at: null,
+            completed_at: null,
+            created_at: "2026-12-07T00:00:00Z",
+            stages: [],
+          },
+        };
+      },
+    ],
+  ]);
+  try {
+    await processingService.startProcessing("run-1", {
+      mode: "full",
+      prepare_only: false,
+      device: "cpu",
+      logical_merge_only: false,
+      detection_confidence_threshold: 0.6,
+      detection_candidate_collection_threshold: 0.25,
+      detection_filtering_mode: "two_stage_collect",
+      tracker_allow_low_confidence_new_tracks: false,
+    });
+    assert.equal(sentPayload.detection_confidence_threshold, 0.6);
+    assert.equal(sentPayload.detection_filtering_mode, "two_stage_collect");
+    assert.equal(sentPayload.tracker_allow_low_confidence_new_tracks, false);
+  } finally {
+    globalThis.fetch = origFetch;
+  }
+});
+
+test("Geotagged pole image input mode UI components and API services integrate cleanly", async () => {
+  const inputSrc = fs.readFileSync(
+    path.join(FRONTEND_ROOT, "components/input/InputValidationPanel.tsx"),
+    "utf8"
+  );
+  assert.ok(inputSrc.includes("Geotagged Image Processing"));
+  assert.ok(inputSrc.includes("Image Input Validation Summary"));
+  assert.ok(inputSrc.includes("individual_pole_images"));
+  assert.ok(inputSrc.includes("original_scene_images"));
+
+  const cfgSrc = fs.readFileSync(
+    path.join(FRONTEND_ROOT, "components/processing/ProcessingConfigPanel.tsx"),
+    "utf8"
+  );
+  assert.ok(cfgSrc.includes("Geotagged Image Processing Configuration"));
+  assert.ok(cfgSrc.includes("Extract EXIF / DJI XMP GPS"));
+  assert.ok(cfgSrc.includes("Check Exact & Visual Duplicates"));
+
+  const monSrc = fs.readFileSync(
+    path.join(FRONTEND_ROOT, "components/processing/ProcessingMonitorPanel.tsx"),
+    "utf8"
+  );
+  assert.ok(monSrc.includes("Geotagged Image Processing Monitor"));
+  assert.ok(monSrc.includes("image_metadata_extraction"));
+  assert.ok(monSrc.includes("image_duplicate_check"));
+
+  const { surveyService } = await import("../services/survey-service.ts");
+  const { processingService } = await import("../services/processing-service.ts");
+  const origFetch = globalThis.fetch;
+  let capturedSurvey = null;
+  let capturedScanUrl = null;
+  globalThis.fetch = createMockFetch([
+    [
+      "POST http://127.0.0.1:8000/api/v1/workspaces/ws-1/surveys",
+      (_url, opts) => {
+        capturedSurvey = JSON.parse(opts.body);
+        return {
+          status: 201,
+          body: {
+            id: "srv-img-1",
+            workspace_id: "ws-1",
+            name: capturedSurvey.name,
+            source_folder: null,
+            input_type: capturedSurvey.input_type,
+            image_processing_mode: capturedSurvey.image_processing_mode,
+            recursive_scan: capturedSurvey.recursive_scan,
+            status: "created",
+            created_at: "2026-12-07T00:00:00Z",
+          },
+        };
+      },
+    ],
+    [
+      "POST http://127.0.0.1:8000/api/v1/surveys/srv-img-1/scan",
+      (url) => {
+        capturedScanUrl = String(url);
+        return {
+          status: 200,
+          body: {
+            input_type: "geotagged_images",
+            status: "ready",
+            summary: { valid_images: 2, images_with_gps: 2 },
+            images: [],
+            ignored_files: [],
+          },
+        };
+      },
+    ],
+  ]);
+  try {
+    await surveyService.createSurveyRun("ws-1", {
+      name: "Img Survey",
+      input_type: "geotagged_images",
+      image_processing_mode: "individual_pole_images",
+      recursive_scan: true,
+    });
+    assert.equal(capturedSurvey.input_type, "geotagged_images");
+    assert.equal(capturedSurvey.image_processing_mode, "individual_pole_images");
+    await processingService.scanInputFolder("srv-img-1", {
+      recursive: true,
+      image_processing_mode: "original_scene_images",
+    });
+    assert.ok(capturedScanUrl.includes("recursive=true"));
+    assert.ok(capturedScanUrl.includes("image_processing_mode=original_scene_images"));
+  } finally {
+    globalThis.fetch = origFetch;
+  }
+});

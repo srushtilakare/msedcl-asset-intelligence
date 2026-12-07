@@ -16,6 +16,7 @@ import numpy as np
 from backend.app.core.config import settings
 from backend.app.engines.detection.pole_detector import compute_iou
 from backend.app.engines.tracking.tracker import PoleTrack, TrackObservation
+from backend.app.engines.tracking.visual_similarity import compute_crop_pair_similarity
 
 
 def resolve_asset_grouping_config(
@@ -27,6 +28,7 @@ def resolve_asset_grouping_config(
     ambiguity_margin: float | None = None,
     retain_unconfirmed: bool | None = None,
     cross_clip_max_gap_seconds: float | None = None,
+    acceptance_threshold: float | None = None,
 ) -> dict[str, Any]:
     """Resolve and validate Phase 4C conflict-safe asset grouping settings."""
     # Hard identity conflict protection is enforced unconditionally even when experimental merging is disabled.
@@ -61,6 +63,11 @@ def resolve_asset_grouping_config(
         if cross_clip_max_gap_seconds is not None
         else settings.cross_clip_max_gap_seconds
     )
+    eff_accept = float(
+        acceptance_threshold
+        if acceptance_threshold is not None
+        else getattr(settings, "detection_confidence_threshold", 0.60)
+    )
 
     if eff_min_ev < 1:
         raise ValueError("asset_grouping_min_meaningful_evidence must be >= 1.")
@@ -79,8 +86,9 @@ def resolve_asset_grouping_config(
         "ambiguity_margin": round(eff_margin, 4),
         "retain_unconfirmed": eff_retain,
         "cross_clip_max_gap_seconds": round(eff_gap_s, 3),
+        "acceptance_threshold": round(eff_accept, 4),
         "experimental_defaults_note": (
-            "Experimental additional group auto-merge is opt-in (default False); hard identity conflict "
+            f"Conflict-safe group auto-merge enabled={eff_auto_merge}; hard identity conflict "
             "and meaningful-evidence guards remain enforced in all modes."
         ),
     }
@@ -139,6 +147,14 @@ class PhysicalPoleAsset:
     conflict_track_ids: list[int] = field(default_factory=list)
     full_view_observation_refs: list[dict[str, Any]] = field(default_factory=list)
     top_view_observation_refs: list[dict[str, Any]] = field(default_factory=list)
+    track_init_confidence: float = 0.0
+    max_detection_confidence: float = 0.0
+    mean_detection_confidence: float = 0.0
+    selected_image_detection_confidence: float | None = None
+    supporting_observation_count: int = 0
+    accepted_observation_count: int = 0
+    acceptance_reason: str = ""
+    association_outcome: str = "uncertain_requires_review"
 
     def to_dict(self) -> dict[str, Any]:
         return {
@@ -158,8 +174,20 @@ class PhysicalPoleAsset:
             "observation_count": len(self.observations),
             "association_status": self.association_status,
             "identity_resolution_status": self.identity_resolution_status,
+            "association_outcome": self.association_outcome,
             "review_required": self.review_required,
             "review_reasons": list(self.review_reasons),
+            "track_init_confidence": round(float(self.track_init_confidence), 4),
+            "max_detection_confidence": round(float(self.max_detection_confidence), 4),
+            "mean_detection_confidence": round(float(self.mean_detection_confidence), 4),
+            "selected_image_detection_confidence": (
+                round(float(self.selected_image_detection_confidence), 4)
+                if self.selected_image_detection_confidence is not None
+                else None
+            ),
+            "supporting_observation_count": int(self.supporting_observation_count),
+            "accepted_observation_count": int(self.accepted_observation_count),
+            "acceptance_reason": self.acceptance_reason,
             "has_full_view_evidence": self.has_full_view_evidence,
             "has_top_view_evidence": self.has_top_view_evidence,
             "full_view_observation_refs": list(self.full_view_observation_refs),
@@ -286,6 +314,10 @@ def _evaluate_group_merge_evidence(
     eh = max(1.0, earlier_obs.bounding_box[3] - earlier_obs.bounding_box[1])
     lw = max(1.0, later_obs.bounding_box[2] - later_obs.bounding_box[0])
     lh = max(1.0, later_obs.bounding_box[3] - later_obs.bounding_box[1])
+    ecx = 0.5 * (earlier_obs.bounding_box[0] + earlier_obs.bounding_box[2])
+    lcx = 0.5 * (later_obs.bounding_box[0] + later_obs.bounding_box[2])
+    img_w = max(1.0, float(earlier_obs.image_width or 1920))
+    horiz_offset_norm = abs(ecx - lcx) / img_w
     w_sim = min(ew, lw) / max(ew, lw)
     h_sim = min(eh, lh) / max(eh, lh)
 
@@ -294,6 +326,20 @@ def _evaluate_group_merge_evidence(
     same_view = view_e == view_l
 
     meaningful_factors: list[str] = []
+    visual_similarity_info: dict[str, Any] = {"available": False}
+
+    # Independent visual crop similarity (dHash + SSIM + 4-band spatial HSV/edge embedding)
+    best_a = max(obs_a_sorted, key=lambda o: float(o.detection_confidence))
+    best_b = max(obs_b_sorted, key=lambda o: float(o.detection_confidence))
+    crop_a = earlier_obs.crop_path or best_a.crop_path
+    crop_b = later_obs.crop_path or best_b.crop_path
+    if crop_a and crop_b and (center_dist <= 0.45 or horiz_offset_norm <= 0.18 or iou >= 0.10):
+        visual_similarity_info = compute_crop_pair_similarity(crop_a, crop_b)
+
+    vis_combined = float(visual_similarity_info.get("combined_visual_similarity") or 0.0)
+    vis_ok = bool(visual_similarity_info.get("available")) and vis_combined >= 0.72 and (
+        center_dist <= 0.42 or horiz_offset_norm <= 0.15 or iou >= 0.12
+    )
 
     if link_obj is not None:
         ev = dict(link_obj.individual_evidence_scores or {})
@@ -308,16 +354,25 @@ def _evaluate_group_merge_evidence(
             meaningful_factors.append("structural_geometry_consistency")
         elif view_trans in {"full_to_top", "top_to_full"} and spatial_s >= 0.60 and geom_s >= 0.55:
             meaningful_factors.append("supported_viewpoint_transition")
-        if app_s is not None and float(app_s) >= 0.65 and spatial_s >= 0.45:
-            meaningful_factors.append("appearance_with_spatial_alignment")
+        if (app_s is not None and float(app_s) >= 0.65 and spatial_s >= 0.45) or vis_ok:
+            meaningful_factors.append("visual_crop_similarity" if vis_ok else "appearance_with_spatial_alignment")
     else:
-        # Conservative geometric/spatial check without relying on drone GPS or appearance alone
-        if iou >= 0.25 or center_dist <= 0.10:
+        # Conservative geometric/spatial + visual check without relying on drone GPS or appearance alone
+        vert_pan_match = (
+            gap_ms <= 2400.0
+            and horiz_offset_norm <= 0.07
+            and center_dist <= 0.42
+            and w_sim >= 0.65
+            and h_sim >= 0.55
+        )
+        if iou >= 0.25 or center_dist <= 0.10 or vert_pan_match:
             meaningful_factors.append("spatial_motion_continuity")
-        if same_view and w_sim >= 0.55 and h_sim >= 0.50 and center_dist <= 0.15:
+        if same_view and w_sim >= 0.55 and h_sim >= 0.50 and (center_dist <= 0.16 or vert_pan_match):
             meaningful_factors.append("structural_geometry_consistency")
-        elif (not same_view) and w_sim >= 0.55 and center_dist <= 0.08:
+        elif (not same_view) and w_sim >= 0.55 and (center_dist <= 0.12 or (vis_ok and center_dist <= 0.22)):
             meaningful_factors.append("supported_viewpoint_transition")
+        if vis_ok:
+            meaningful_factors.append("visual_crop_similarity")
 
     same_clip = int(earlier_obs.source_clip_index) == int(later_obs.source_clip_index)
     consecutive_clips = int(later_obs.source_clip_index) == int(earlier_obs.source_clip_index) + 1
@@ -325,23 +380,43 @@ def _evaluate_group_merge_evidence(
         return {
             "allowed": False,
             "decision": "rejected",
+            "merge_decision": "conflicting_association",
+            "association_outcome": "strongly_supported_distinct_assets",
             "reason": "non_consecutive_clip_boundary",
             "hard_conflict": True,
             "transitive_conflict": False,
             "meaningful_factors": meaningful_factors,
+            "visual_similarity": visual_similarity_info,
         }
 
     # Block merges lacking meaningful physical identity evidence (e.g. GPS/temporal/continuity-only scores!)
     link_spatial = float((link_obj.individual_evidence_scores or {}).get("motion_and_spatial_continuity") or 0.0) if link_obj is not None else 0.0
-    if len(meaningful_factors) < min_meaningful_evidence or "spatial_motion_continuity" not in meaningful_factors:
+    has_spatial_or_panned_visual = (
+        "spatial_motion_continuity" in meaningful_factors
+        or (
+            "visual_crop_similarity" in meaningful_factors
+            and ("structural_geometry_consistency" in meaningful_factors or "supported_viewpoint_transition" in meaningful_factors)
+            and center_dist <= 0.42
+        )
+    )
+    if len(meaningful_factors) < min_meaningful_evidence or not has_spatial_or_panned_visual:
         is_plausible_dup = (
             ("spatial_motion_continuity" in meaningful_factors)
+            or ("visual_crop_similarity" in meaningful_factors)
             or (iou >= 0.15 or center_dist <= 0.12)
             or (link_spatial >= 0.35)
         )
         return {
             "allowed": False,
             "decision": "possible_duplicate" if is_plausible_dup else "rejected",
+            "merge_decision": "possible_duplicate_requires_review" if is_plausible_dup else (
+                "insufficient_association_evidence" if meaningful_factors else "distinct_physical_poles"
+            ),
+            "association_outcome": (
+                "uncertain_requires_review"
+                if is_plausible_dup or meaningful_factors
+                else "strongly_supported_distinct_assets"
+            ),
             "reason": (
                 f"insufficient_meaningful_identity_evidence ({meaningful_factors}); "
                 "temporal/continuity/GPS alone cannot merge poles"
@@ -350,11 +425,14 @@ def _evaluate_group_merge_evidence(
             "transitive_conflict": False,
             "meaningful_factors": meaningful_factors,
             "possible_duplicate": is_plausible_dup,
+            "visual_similarity": visual_similarity_info,
         }
 
     return {
         "allowed": True,
         "decision": "accepted",
+        "merge_decision": "supported_same_physical_pole",
+        "association_outcome": "strongly_supported_same_asset",
         "reason": (
             f"Verified component merge ({', '.join(meaningful_factors)}; "
             f"gap={gap_ms:.0f}ms, same_clip={same_clip})."
@@ -363,6 +441,7 @@ def _evaluate_group_merge_evidence(
         "transitive_conflict": False,
         "meaningful_factors": meaningful_factors,
         "cross_clip": not same_clip,
+        "visual_similarity": visual_similarity_info,
     }
 
 
@@ -676,7 +755,7 @@ def group_physical_pole_assets(
             res_status = "conflicting_association"
         elif grp["possible_duplicate"]:
             res_status = "possible_duplicate"
-        elif len(unique_obs) == 1 or any_unconfirmed:
+        elif len(unique_obs) < 2 or (any_unconfirmed and not any(tr.is_confirmed for tr in grp["tracks"]) and len(unique_obs) < 2):
             res_status = "insufficient_evidence"
         elif has_ambig_links or grp["cross_clip"] or review_reasons:
             res_status = "requires_identity_review"
@@ -686,12 +765,39 @@ def group_physical_pole_assets(
         # Backward-compatible association_status for existing DB/API/tests
         if res_status == "resolved":
             compat_status = "confident"
+            assoc_outcome = "strongly_supported_same_asset"
         elif len(unique_obs) == 1 and not grp["conflicting_attempt"] and not grp["possible_duplicate"]:
             compat_status = "single_observation"
+            assoc_outcome = "uncertain_requires_review"
         elif res_status == "possible_duplicate":
             compat_status = "potential_duplicate"
+            assoc_outcome = "uncertain_requires_review"
+        elif res_status == "conflicting_association":
+            compat_status = "ambiguous_requires_review"
+            assoc_outcome = "strongly_supported_distinct_assets"
         else:
             compat_status = "ambiguous_requires_review"
+            assoc_outcome = "uncertain_requires_review"
+
+        accept_thresh = float(eff_cfg.get("acceptance_threshold", getattr(settings, "detection_confidence_threshold", 0.60)))
+        real_obs = [
+            o for o in unique_obs if not bool((o.telemetry or {}).get("interpolated_box", False))
+        ] or unique_obs
+        det_confs = [float(o.detection_confidence) for o in real_obs]
+        max_det_conf = max(det_confs) if det_confs else 0.0
+        mean_det_conf = (sum(det_confs) / len(det_confs)) if det_confs else 0.0
+        init_obs = real_obs[0] if real_obs else None
+        init_conf = float(init_obs.detection_confidence) if init_obs is not None else 0.0
+        accepted_obs_cnt = sum(1 for c in det_confs if c >= accept_thresh)
+        if accepted_obs_cnt >= 1 and len(real_obs) >= 2:
+            acc_reason = (
+                f"Accepted track ({accepted_obs_cnt}/{len(real_obs)} real observations >= {accept_thresh:.2f}, "
+                f"max={max_det_conf:.3f}, tracks={len(track_ids)})"
+            )
+        elif accepted_obs_cnt >= 1:
+            acc_reason = f"Single accepted observation >= {accept_thresh:.2f} (max={max_det_conf:.3f})"
+        else:
+            acc_reason = f"Below acceptance threshold {accept_thresh:.2f} (max={max_det_conf:.3f})"
 
         assets.append(
             PhysicalPoleAsset(
@@ -705,6 +811,12 @@ def group_physical_pole_assets(
                     "track_count": len(track_ids),
                     "tracklet_count": len(track_ids),
                     "observation_count": len(unique_obs),
+                    "accepted_observation_count": accepted_obs_cnt,
+                    "track_init_confidence": round(init_conf, 4),
+                    "max_detection_confidence": round(max_det_conf, 4),
+                    "mean_detection_confidence": round(mean_det_conf, 4),
+                    "acceptance_reason": acc_reason,
+                    "association_outcome": assoc_outcome,
                     "merge_notes": grp["merge_notes"],
                     "accepted_links": grp["accepted_links"],
                     "rejected_links": grp["rejected_links"],
@@ -728,6 +840,14 @@ def group_physical_pole_assets(
                 conflict_track_ids=ext_conflicts,
                 full_view_observation_refs=full_refs,
                 top_view_observation_refs=top_refs,
+                track_init_confidence=init_conf,
+                max_detection_confidence=max_det_conf,
+                mean_detection_confidence=mean_det_conf,
+                selected_image_detection_confidence=max_det_conf,
+                supporting_observation_count=len(real_obs),
+                accepted_observation_count=accepted_obs_cnt,
+                acceptance_reason=acc_reason,
+                association_outcome=assoc_outcome,
             )
         )
 

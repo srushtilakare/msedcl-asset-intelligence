@@ -51,6 +51,7 @@ from backend.app.engines.detection.coverage import (
 from backend.app.engines.detection.pole_detector import (
     PoleDetectionRecord,
     PoleDetectorEngine,
+    resolve_supported_pole_classes,
     validate_detection_configuration,
 )
 from backend.app.engines.detection.selective_inference import (
@@ -88,6 +89,10 @@ from backend.app.engines.tracking.asset_associator import (
     group_physical_pole_assets,
     resolve_asset_grouping_config,
     save_physical_asset_grouping_artifacts,
+)
+from backend.app.engines.tracking.candidate_verifier import (
+    resolve_candidate_verification_config,
+    verify_physical_pole_candidate,
 )
 from backend.app.engines.tracking.tracker import (
     ByteTrackStyleTracker,
@@ -242,6 +247,14 @@ def _resolve_effective_config(
             if cfg.get("detection_confidence_threshold") is not None
             else settings.detection_confidence_threshold
         ),
+        "detection_candidate_collection_threshold": float(
+            cfg.get("detection_candidate_collection_threshold")
+            if cfg.get("detection_candidate_collection_threshold") is not None
+            else settings.detection_candidate_collection_threshold
+        ),
+        "detection_filtering_mode": str(
+            cfg.get("detection_filtering_mode") or settings.detection_filtering_mode or "two_stage_collect"
+        ),
         "classification_confidence_threshold": float(
             cfg.get("classification_confidence_threshold")
             if cfg.get("classification_confidence_threshold") is not None
@@ -370,12 +383,16 @@ def _resolve_effective_config(
             else settings.tracker_iou_threshold
         ),
         "tracker_high_conf_threshold": float(
-            cfg.get("tracker_high_conf_threshold")
+            cfg["tracker_high_conf_threshold"]
             if cfg.get("tracker_high_conf_threshold") is not None
-            else settings.tracker_high_conf_threshold
+            else (
+                cfg["detection_confidence_threshold"]
+                if cfg.get("detection_confidence_threshold") is not None
+                else settings.detection_confidence_threshold
+            )
         ),
         "tracker_low_conf_threshold": float(
-            cfg.get("tracker_low_conf_threshold")
+            cfg["tracker_low_conf_threshold"]
             if cfg.get("tracker_low_conf_threshold") is not None
             else settings.tracker_low_conf_threshold
         ),
@@ -384,7 +401,42 @@ def _resolve_effective_config(
             if cfg.get("tracker_candidate_min_confidence") is not None
             else settings.tracker_candidate_min_confidence
         ),
-        "tracklet_association_enabled": cfg.get("tracklet_association_enabled"),
+        "tracker_allow_low_confidence_new_tracks": (
+            bool(cfg["tracker_allow_low_confidence_new_tracks"])
+            if cfg.get("tracker_allow_low_confidence_new_tracks") is not None
+            else bool(settings.tracker_allow_low_confidence_new_tracks)
+        ),
+        "accuracy_profile": str(cfg.get("accuracy_profile") or settings.accuracy_profile),
+        "tracker_suppress_same_frame_duplicates": (
+            bool(cfg.get("tracker_suppress_same_frame_duplicates"))
+            if cfg.get("tracker_suppress_same_frame_duplicates") is not None
+            else (False if str(cfg.get("accuracy_profile") or settings.accuracy_profile) == "baseline" else True)
+        ),
+        "tracker_enable_camera_motion_compensation": (
+            bool(cfg.get("tracker_enable_camera_motion_compensation"))
+            if cfg.get("tracker_enable_camera_motion_compensation") is not None
+            else (False if str(cfg.get("accuracy_profile") or settings.accuracy_profile) == "baseline" else True)
+        ),
+        "candidate_verification_enabled": (
+            cfg.get("candidate_verification_enabled")
+            if cfg.get("candidate_verification_enabled") is not None
+            else settings.candidate_verification_enabled
+        ),
+        "verification_min_det_confidence": float(
+            cfg.get("verification_min_det_confidence")
+            if cfg.get("verification_min_det_confidence") is not None
+            else settings.verification_min_det_confidence
+        ),
+        "verification_low_conf_threshold": float(
+            cfg.get("verification_low_conf_threshold")
+            if cfg.get("verification_low_conf_threshold") is not None
+            else settings.verification_low_conf_threshold
+        ),
+        "tracklet_association_enabled": (
+            cfg.get("tracklet_association_enabled")
+            if cfg.get("tracklet_association_enabled") is not None
+            else (True if str(cfg.get("accuracy_profile") or "") in {"balanced", "experimental_accuracy_improvement"} else None)
+        ),
         "tracklet_cross_clip_enabled": cfg.get("tracklet_cross_clip_enabled"),
         "tracklet_within_clip_max_gap_seconds": cfg.get("tracklet_within_clip_max_gap_seconds"),
         "tracklet_cross_clip_max_gap_seconds": cfg.get("tracklet_cross_clip_max_gap_seconds"),
@@ -393,7 +445,15 @@ def _resolve_effective_config(
         "tracklet_ambiguity_margin": cfg.get("tracklet_ambiguity_margin"),
         "tracklet_use_appearance_descriptor": cfg.get("tracklet_use_appearance_descriptor"),
         "conflict_safe_asset_grouping_enabled": cfg.get("conflict_safe_asset_grouping_enabled"),
-        "asset_grouping_auto_merge_enabled": cfg.get("asset_grouping_auto_merge_enabled"),
+        "asset_grouping_auto_merge_enabled": (
+            bool(cfg.get("asset_grouping_auto_merge_enabled"))
+            if cfg.get("asset_grouping_auto_merge_enabled") is not None
+            else (
+                True
+                if str(cfg.get("accuracy_profile") or settings.accuracy_profile) in {"balanced", "experimental_accuracy_improvement"}
+                else settings.asset_grouping_auto_merge_enabled
+            )
+        ),
         "asset_grouping_min_meaningful_evidence": cfg.get("asset_grouping_min_meaningful_evidence"),
         "asset_grouping_auto_merge_threshold": cfg.get("asset_grouping_auto_merge_threshold"),
         "asset_grouping_ambiguity_margin": cfg.get("asset_grouping_ambiguity_margin"),
@@ -470,6 +530,25 @@ class PipelineOrchestrator:
         run: SurveyRun = ctx["survey_run"]
         if not run.source_folder:
             raise ValueError(f"SurveyRun {survey_run_id} has no registered source_folder.")
+
+        eff_input_type = str((job_config or {}).get("input_type") or getattr(run, "input_type", "video_srt") or "video_srt")
+        if eff_input_type == "geotagged_images":
+            from backend.app.services.image_pipeline_orchestrator import ImagePipelineOrchestrator
+
+            img_orch = ImagePipelineOrchestrator(
+                db=self.db,
+                model_registry=self.model_registry,
+                processed_root=self.processed_root,
+                outputs_root=self.outputs_root,
+            )
+            return img_orch.run(
+                survey_run_id,
+                prepare_only=prepare_only,
+                mode=mode,
+                device=device or settings.inference_device,
+                existing_job_id=existing_job_id,
+                job_config=job_config,
+            )
 
         eff_device = device or settings.inference_device
         eff_interval = max(1, sample_interval or settings.frame_sample_interval)
@@ -1361,6 +1440,7 @@ class PipelineOrchestrator:
                 secondary_max_model_calls=eff_cfg.get("secondary_max_model_calls"),
                 secondary_max_tiles_per_frame=eff_cfg.get("secondary_max_tiles_per_frame"),
                 tile_confidence_threshold=eff_cfg.get("tile_confidence_threshold"),
+                acceptance_confidence_threshold=eff_cfg.get("detection_confidence_threshold"),
                 exploration_budget_ratio=eff_cfg.get("secondary_exploration_budget_ratio"),
                 low_conf_threshold=eff_cfg.get("secondary_low_conf_threshold"),
                 small_bbox_area_ratio=eff_cfg.get("secondary_small_bbox_area_ratio"),
@@ -1391,14 +1471,21 @@ class PipelineOrchestrator:
                     }
                 )
 
-            det_engine_conf_floor = (
-                min(eff_cfg["detection_confidence_threshold"], eff_cfg["tracker_candidate_min_confidence"])
-                if eff_cfg.get("tracker_candidate_min_confidence") is not None
-                else eff_cfg["detection_confidence_threshold"]
+            eff_accept_thresh = float(eff_cfg["detection_confidence_threshold"])
+            eff_collect_thresh = float(
+                min(eff_cfg["detection_candidate_collection_threshold"], eff_accept_thresh)
             )
+            eff_support_thresh = float(eff_cfg["tracker_low_conf_threshold"])
+            if eff_cfg.get("tracker_candidate_min_confidence") is not None:
+                eff_support_thresh = min(eff_support_thresh, float(eff_cfg["tracker_candidate_min_confidence"]))
+                eff_collect_thresh = min(eff_collect_thresh, eff_support_thresh)
             detector_engine = PoleDetectorEngine(
                 detector_adapter,
-                conf_threshold=det_engine_conf_floor,
+                conf_threshold=eff_accept_thresh,
+                acceptance_threshold=eff_accept_thresh,
+                candidate_collection_threshold=eff_collect_thresh,
+                support_threshold=eff_support_thresh,
+                filtering_mode=eff_cfg.get("detection_filtering_mode") or "two_stage_collect",
                 imgsz=eff_imgsz,
                 crop_padding=eff_cfg["crop_padding"],
                 max_det=eff_cfg.get("detection_max_detections"),
@@ -1523,15 +1610,29 @@ class PipelineOrchestrator:
                     sid = sess["session_id"]
                     m_rep = state["merge_reports"][sid]
                     sync_rep = state["sync_reports"][sid]
+                    _acc_prof = str(eff_cfg.get("accuracy_profile") or settings.accuracy_profile)
+                    is_exp_acc = _acc_prof == "experimental_accuracy_improvement"
+                    is_enhanced_track = _acc_prof in {"balanced", "experimental_accuracy_improvement"}
+                    eff_tracker_high = max(
+                        eff_accept_thresh,
+                        float(eff_cfg.get("tracker_high_conf_threshold") or eff_accept_thresh),
+                    )
                     tracker = ByteTrackStyleTracker(
                         session_id=sid,
                         iou_threshold=eff_cfg["tracker_iou_threshold"],
                         max_age_frames=eff_cfg["tracker_max_age_frames"],
                         max_age_seconds=eff_cfg.get("tracker_max_age_seconds"),
-                        high_conf_threshold=eff_cfg.get("tracker_high_conf_threshold"),
-                        low_conf_threshold=eff_cfg.get("tracker_low_conf_threshold"),
+                        high_conf_threshold=eff_tracker_high,
+                        low_conf_threshold=eff_support_thresh,
                         candidate_min_confidence=eff_cfg.get("tracker_candidate_min_confidence"),
                         sample_interval=eff_interval,
+                        max_center_distance_ratio=0.28 if is_enhanced_track else None,
+                        local_dist_ratio_limit=3.5 if is_exp_acc else (2.8 if is_enhanced_track else 2.4),
+                        spatial_min_score=0.34 if is_exp_acc else (0.38 if is_enhanced_track else 0.45),
+                        min_scale_similarity=0.32 if is_exp_acc else (0.36 if is_enhanced_track else 0.45),
+                        enable_camera_motion_compensation=bool(eff_cfg.get("tracker_enable_camera_motion_compensation")),
+                        suppress_same_frame_duplicates=bool(eff_cfg.get("tracker_suppress_same_frame_duplicates")),
+                        allow_low_confidence_new_tracks=bool(eff_cfg.get("tracker_allow_low_confidence_new_tracks")),
                     )
                     det_path = detections_dir / f"{sid}_detections.jsonl"
                     sampled_path = detections_dir / f"{sid}_sampled_frames.jsonl"
@@ -2162,7 +2263,16 @@ class PipelineOrchestrator:
                                         profiler.record("detection_postprocessing_s", tt["postprocess_s"])
 
                                     sess_raw_candidates_by_frame[gidx] = frame_raw_cands
-                                    rec_out = reconcile_same_frame_detections(frame_raw_cands)
+                                    recon_min_conf = (
+                                        eff_support_thresh
+                                        if eff_cfg.get("detection_filtering_mode") == "two_stage_collect"
+                                        else eff_accept_thresh
+                                    )
+                                    rec_out = reconcile_same_frame_detections(
+                                        frame_raw_cands,
+                                        min_confidence=recon_min_conf,
+                                        allowed_classes=resolve_supported_pole_classes(detector_adapter.spec),
+                                    )
                                     r_diag = rec_out["diagnostics"]
                                     sec_agg["suppressed_duplicate_predictions"] += r_diag["suppressed_duplicate_count"]
                                     sec_agg["ambiguous_candidate_count"] += r_diag["ambiguous_candidate_count"]
@@ -2281,7 +2391,10 @@ class PipelineOrchestrator:
                     with profiler.measure("tracking_s"):
                         tracks = tracker.finalize_all()
                     all_tracks[sid] = tracks
-                    all_session_track_diags.append(tracker.get_tracking_diagnostics())
+                    t_diag = tracker.get_tracking_diagnostics()
+                    all_session_track_diags.append(t_diag)
+                    if getattr(tracker, "_filtered_low_conf_candidates", None):
+                        all_rejected_candidates.extend(tracker._filtered_low_conf_candidates)
                     tr_path = tracks_dir / f"{sid}_tracks.json"
                     tr_path.write_text(
                         json.dumps([t.to_dict() for t in tracks], indent=2),
@@ -2447,6 +2560,15 @@ class PipelineOrchestrator:
                 }
 
             total_source_frames_all = sum(int(s.get("total_frames") or 0) for s in sessions_list)
+            low_conf_support_total = sum(int(d.get("low_conf_support_used_count") or 0) for d in all_session_track_diags)
+            filtering_override = {
+                "low_confidence_observations_used_for_track_support": low_conf_support_total,
+                "effective_acceptance_threshold": eff_accept_thresh,
+                "effective_collection_threshold": eff_collect_thresh,
+                "effective_filtering_mode": eff_cfg.get("detection_filtering_mode") or "two_stage_collect",
+                "effective_track_support_threshold": eff_support_thresh,
+                "allow_low_confidence_new_tracks": bool(eff_cfg.get("tracker_allow_low_confidence_new_tracks")),
+            }
             cov_report = build_detection_coverage_report(
                 sampled_frames=all_sampled_frames,
                 detections=all_detection_dicts,
@@ -2458,11 +2580,13 @@ class PipelineOrchestrator:
                 total_inference_seconds=total_inference_s,
                 adaptive_recovery_summary=adaptive_summary,
                 secondary_inference_summary=secondary_summary,
+                filtering_summary=filtering_override,
             )
             cov_path = save_detection_coverage_report(
                 cov_report, detections_dir / "detection_coverage_report.json"
             )
             state["detection_coverage_report"] = cov_report
+            filt_sum = cov_report["observed_measurements"]["filtering_summary"]
             det_stage_warnings.extend(cov_report.get("potential_coverage_risks") or [])
 
             flat_tracks = [tr for tr_list in all_tracks.values() for tr in tr_list]
@@ -2503,6 +2627,12 @@ class PipelineOrchestrator:
                     "frames_processed": total_frames_processed,
                     "frames_failed": total_frames_failed,
                     "estimated_sampled_frames": total_expected_all,
+                    "raw_detector_predictions": filt_sum["raw_detector_predictions"],
+                    "accepted_detections": filt_sum["accepted_detections"],
+                    "filtered_low_confidence_detections": filt_sum["filtered_low_confidence_detections"],
+                    "invalid_bounding_boxes": filt_sum["invalid_bounding_boxes"],
+                    "unsupported_detector_classes": filt_sum["unsupported_detector_classes"],
+                    "low_confidence_track_support_count": filt_sum["low_confidence_observations_used_for_track_support"],
                     "total_detections": total_detections,
                     "selected_crops": selected_crops,
                     "total_tracks": sum(len(v) for v in all_tracks.values()),
@@ -2536,6 +2666,9 @@ class PipelineOrchestrator:
                 spatial_limit_meters=eff_cfg.get("cross_clip_spatial_threshold_meters"),
             )
             eff_cfg["tracklet_association_config"] = tracklet_cfg
+            eff_accept_thresh_assoc = float(
+                eff_cfg.get("detection_confidence_threshold") or settings.detection_confidence_threshold
+            )
             grouping_cfg = resolve_asset_grouping_config(
                 conflict_safe_enabled=eff_cfg.get("conflict_safe_asset_grouping_enabled"),
                 auto_merge_enabled=eff_cfg.get("asset_grouping_auto_merge_enabled"),
@@ -2544,6 +2677,7 @@ class PipelineOrchestrator:
                 ambiguity_margin=eff_cfg.get("asset_grouping_ambiguity_margin"),
                 retain_unconfirmed=eff_cfg.get("asset_grouping_retain_unconfirmed"),
                 cross_clip_max_gap_seconds=eff_cfg.get("cross_clip_max_gap_seconds"),
+                acceptance_threshold=eff_accept_thresh_assoc,
             )
             eff_cfg["asset_grouping_config"] = grouping_cfg
             full_view_cfg = resolve_full_view_selection_config(eff_cfg)
@@ -2605,7 +2739,19 @@ class PipelineOrchestrator:
                     config=grouping_cfg,
                     tracklet_association_result=sess_tracklet_res,
                 )
-                assets = sess_grp_res["assets"]
+                assets_raw = sess_grp_res["assets"]
+                assets: list[Any] = []
+                for cand_a in assets_raw:
+                    if (
+                        int(getattr(cand_a, "accepted_observation_count", 0)) >= 1
+                        and float(getattr(cand_a, "max_detection_confidence", 0.0)) >= eff_accept_thresh_assoc
+                    ):
+                        assets.append(cand_a)
+                    else:
+                        warns.append(
+                            f"Filtered sub-threshold track group {getattr(cand_a, 'supporting_track_ids', [])}: "
+                            f"max_det_conf={getattr(cand_a, 'max_detection_confidence', 0.0):.3f} < {eff_accept_thresh_assoc:.2f}"
+                        )
                 grp_rep_s = sess_grp_res["report"]["summary"]
                 grp_sums["total_tracks"] += int(grp_rep_s["total_finalized_tracks"])
                 grp_sums["retained_tracks"] += int(grp_rep_s["total_tracklets"])
@@ -2662,6 +2808,31 @@ class PipelineOrchestrator:
                         crop_padding=float(full_view_cfg["crop_padding"]),
                         frame_cache=fv_frame_cache,
                     )
+                    sel_obs_conf = float(cls_obs.detection_confidence) if cls_obs is not None else None
+                    asset.selected_image_detection_confidence = sel_obs_conf
+                    acc_metrics_blk = {
+                        "acceptance_threshold": round(eff_accept_thresh_assoc, 4),
+                        "track_init_confidence": round(float(asset.track_init_confidence), 4),
+                        "max_detection_confidence": round(float(asset.max_detection_confidence), 4),
+                        "mean_detection_confidence": round(float(asset.mean_detection_confidence), 4),
+                        "selected_image_detection_confidence": (
+                            round(sel_obs_conf, 4) if sel_obs_conf is not None else None
+                        ),
+                        "supporting_observation_count": int(asset.supporting_observation_count),
+                        "accepted_observation_count": int(asset.accepted_observation_count),
+                        "acceptance_reason": asset.acceptance_reason,
+                        "association_outcome": asset.association_outcome,
+                    }
+                    if isinstance(cls_view.evidence, dict):
+                        cls_view.evidence["acceptance_metrics"] = acc_metrics_blk
+                    ev_json_path = assets_dir / asset.asset_id / "evidence.json"
+                    if ev_json_path.is_file():
+                        try:
+                            ev_data = json.loads(ev_json_path.read_text(encoding="utf-8"))
+                            ev_data["acceptance_metrics"] = acc_metrics_blk
+                            ev_json_path.write_text(json.dumps(ev_data, indent=2), encoding="utf-8")
+                        except Exception:
+                            pass
                     if asset.review_required:
                         warns.extend(asset.review_reasons)
                     if top_view.requires_review and top_view.review_reason:
@@ -2995,6 +3166,44 @@ class PipelineOrchestrator:
                         }
                     )
 
+            verif_cfg = resolve_candidate_verification_config(eff_cfg)
+            susp_high_conf_cnt = 0
+            eff_accept_thresh_cls = float(eff_cfg.get("detection_confidence_threshold") or settings.detection_confidence_threshold)
+            if eff_cfg.get("candidate_verification_enabled", True):
+                for item in pending_saves:
+                    asset = item["asset"]
+                    cls_view = item["cls_view"]
+                    cls_res = item["cls_res"]
+                    cls_info = {
+                        "predicted_class": cls_res.predicted_class,
+                        "classification_confidence": cls_res.classification_confidence,
+                        "probabilities": cls_res.probabilities,
+                    }
+                    verif = verify_physical_pole_candidate(
+                        asset,
+                        crop_image_path=cls_view.image_path,
+                        classification_info=cls_info,
+                        config=verif_cfg,
+                    )
+                    if isinstance(cls_view.evidence, dict):
+                        cls_view.evidence["candidate_verification"] = verif.to_dict()
+                    if verif.review_required:
+                        asset.review_required = True
+                        for r_msg in verif.review_reasons or []:
+                            if r_msg not in asset.review_reasons:
+                                asset.review_reasons.append(r_msg)
+                    max_det_c = max((float(o.detection_confidence) for o in asset.observations), default=0.0)
+                    if verif.verification_status == "suspected_false_positive" and max_det_c >= eff_accept_thresh_cls:
+                        susp_high_conf_cnt += 1
+            if state.get("detection_coverage_report"):
+                fs_blk = state["detection_coverage_report"].get("observed_measurements", {}).get("filtering_summary")
+                if isinstance(fs_blk, dict):
+                    fs_blk["suspicious_high_confidence_candidates"] = susp_high_conf_cnt
+                    fs_blk["final_physical_asset_candidates"] = len(pending_saves)
+                cov_rep_path = Path(self.processed_root) / run.id / "detections" / "detection_coverage_report.json"
+                if cov_rep_path.parent.is_dir():
+                    save_detection_coverage_report(state["detection_coverage_report"], cov_rep_path)
+
             all_geo_results = [item["geo_res"] for item in pending_saves]
             conflict_report = detect_coordinate_conflicts(
                 all_geo_results,
@@ -3102,6 +3311,8 @@ class PipelineOrchestrator:
                 },
                 {
                     "assets_processed": len(persisted_bundles),
+                    "final_physical_asset_candidates": len(persisted_bundles),
+                    "suspicious_high_confidence_candidates": susp_high_conf_cnt,
                     "review_required_count": sum(1 for b in persisted_bundles if b["db_asset"].review_required),
                     "classified_count": sum(1 for b in persisted_bundles if b["db_asset"].predicted_class is not None),
                     "coordinate_conflicts_total": int(conflict_report["total_conflicts"]),

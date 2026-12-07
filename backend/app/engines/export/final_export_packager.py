@@ -94,6 +94,7 @@ def generate_final_export_package(
     source_rows: list[dict[str, Any]],
     quality_issues: list[dict[str, Any]],
     export_policy: str = "draft_include_proposed",
+    include_suspected_false_positives: bool = False,
     schema_path: str | Path | None = None,
 ) -> dict[str, Any]:
     """
@@ -163,18 +164,27 @@ def generate_final_export_package(
         internal_id = str(row.get("internal_asset_id") or asset_code)
         eff_cls = str(row.get("predicted_asset_class") or row.get("predicted_class") or "").strip().lower()
         rev_decision = str(row.get("review_decision") or "").strip().lower()
+        assoc_status = str(row.get("association_status") or "").strip().lower()
+        verif_status = str(
+            row.get("candidate_verification_status") or row.get("verification_status") or ""
+        ).strip().lower()
         review_req = bool(row.get("review_required"))
 
         # Check exclusion rules cleanly and honestly
         excl_reason: str | None = None
-        if rev_decision == "rejected":
-            excl_reason = "rejected_by_manual_review"
+        if rev_decision in {"rejected", "reject_non_pole"} or verif_status in {"manually_rejected_non_pole", "rejected_detection", "filtered_low_confidence"} or assoc_status in {"rejected_non_pole", "filtered_low_confidence"}:
+            excl_reason = "rejected_non_pole_by_manual_review" if rev_decision != "rejected" else "rejected_by_manual_review"
+        elif rev_decision == "confirm_duplicate" or assoc_status == "superseded_duplicate":
+            excl_reason = "resolved_duplicate_superseded"
         elif not eff_cls or eff_cls not in {"11kv_pole", "33kv_pole", "lt_pole", "dtc", "ht_lt_composite"}:
             excl_reason = "missing_or_unclassified_electrical_class"
-        elif eff_cls == "ht_lt_composite" and rev_decision not in {"approved", "corrected"} and not row.get("class_manually_verified"):
+        elif eff_cls == "ht_lt_composite" and rev_decision not in {"approved", "corrected", "confirm_pole"} and not row.get("class_manually_verified"):
             # Never auto-route unverified composite classifications into final composite sheet
             excl_reason = "unverified_ht_lt_composite_requires_manual_approval"
-        elif export_policy == "approved_only" and review_req:
+        elif verif_status == "suspected_false_positive" and rev_decision not in {"approved", "confirm_pole"}:
+            if export_policy == "approved_only" or not include_suspected_false_positives:
+                excl_reason = "unresolved_suspected_false_positive"
+        elif export_policy == "approved_only" and review_req and rev_decision not in {"approved", "confirm_pole"}:
             excl_reason = "pending_manual_review_under_approved_only_policy"
 
         target_cat = route_class_to_workbook_category(eff_cls)
@@ -277,13 +287,26 @@ def generate_final_export_package(
             )
 
     unresolved_path = review_dir / "unresolved_assets_summary.json"
+    included_unreviewed_pre = sum(1 for r in included_rows if r.get("review_required"))
+    policy_label = (
+        "DRAFT DELIVERABLE (includes unreviewed proposals)"
+        if export_policy == "draft_include_proposed" and included_unreviewed_pre > 0
+        else (
+            "APPROVED DELIVERABLE (reviewed poles only)"
+            if export_policy == "approved_only" or included_unreviewed_pre == 0
+            else "DRAFT DELIVERABLE"
+        )
+    )
     unresolved_path.write_text(
         json.dumps(
             {
                 "survey_run_id": survey_run_id,
                 "export_policy": export_policy,
+                "policy_label": policy_label,
+                "is_draft_deliverable": bool(export_policy == "draft_include_proposed" and included_unreviewed_pre > 0),
                 "total_candidate_assets": len(asset_rows),
                 "included_assets_count": len(included_rows),
+                "included_assets_still_requiring_review": included_unreviewed_pre,
                 "review_required_count": len(review_rows),
                 "excluded_assets_count": len(excluded_assets),
                 "excluded_assets": excluded_assets,
@@ -365,6 +388,8 @@ def generate_final_export_package(
         "generated_at": datetime.now(timezone.utc).isoformat(),
         "export_version": export_version,
         "export_policy": export_policy,
+        "policy_label": policy_label,
+        "is_draft_deliverable": bool(export_policy == "draft_include_proposed" and included_unreviewed > 0),
         "export_status": val_status,
         "schema_version": schema.get("version"),
         "schema_status": schema.get("schema_status"),

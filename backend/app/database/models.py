@@ -198,6 +198,23 @@ class SurveyRun(Base):
         nullable=True,
     )
 
+    input_type: Mapped[str] = mapped_column(
+        String(32),
+        default="video_srt",
+        nullable=False,
+    )
+
+    image_processing_mode: Mapped[str | None] = mapped_column(
+        String(40),
+        nullable=True,
+    )
+
+    recursive_scan: Mapped[bool] = mapped_column(
+        Boolean,
+        default=True,
+        nullable=False,
+    )
+
     status: Mapped[str] = mapped_column(
         String(50),
         default="created",
@@ -504,6 +521,12 @@ class PhysicalAsset(Base):
     source_frame_index: Mapped[int | None] = mapped_column(Integer, nullable=True)
     global_frame_index: Mapped[int | None] = mapped_column(Integer, nullable=True)
     recording_timestamp: Mapped[str | None] = mapped_column(String(64), nullable=True)
+    source_type: Mapped[str] = mapped_column(String(32), default="video_srt", nullable=False)
+    source_image_path: Mapped[str | None] = mapped_column(Text, nullable=True)
+    source_image_filename: Mapped[str | None] = mapped_column(String(300), nullable=True)
+    capture_timestamp: Mapped[str | None] = mapped_column(String(64), nullable=True)
+    coordinate_source: Mapped[str | None] = mapped_column(String(64), nullable=True)
+    coordinate_provenance_json: Mapped[str | None] = mapped_column(Text, nullable=True)
     review_required: Mapped[bool] = mapped_column(Boolean, default=False, nullable=False, index=True)
     review_reason: Mapped[str | None] = mapped_column(Text, nullable=True)
     detection_model_version: Mapped[str | None] = mapped_column(String(100), nullable=True)
@@ -551,14 +574,14 @@ class SelectedObservation(Base):
         nullable=False,
         index=True,
     )
-    view_type: Mapped[str] = mapped_column(String(50), nullable=False)  # top_view | classification_view
-    frame_index: Mapped[int] = mapped_column(Integer, nullable=False)
-    source_frame_index: Mapped[int] = mapped_column(Integer, nullable=False)
-    timestamp_ms: Mapped[float] = mapped_column(Float, nullable=False)
-    playback_timestamp: Mapped[str] = mapped_column(String(32), nullable=False)
-    source_video: Mapped[str] = mapped_column(Text, nullable=False)
+    view_type: Mapped[str] = mapped_column(String(50), nullable=False)  # top_view | classification_view | full_view
+    frame_index: Mapped[int | None] = mapped_column(Integer, nullable=True)
+    source_frame_index: Mapped[int | None] = mapped_column(Integer, nullable=True)
+    timestamp_ms: Mapped[float | None] = mapped_column(Float, nullable=True)
+    playback_timestamp: Mapped[str | None] = mapped_column(String(32), nullable=True)
+    source_video: Mapped[str | None] = mapped_column(Text, nullable=True)
     bbox_json: Mapped[str] = mapped_column(Text, nullable=False)
-    detection_confidence: Mapped[float] = mapped_column(Float, nullable=False)
+    detection_confidence: Mapped[float | None] = mapped_column(Float, nullable=True)
     suitability_score: Mapped[float] = mapped_column(Float, nullable=False)
     selection_method: Mapped[str] = mapped_column(String(100), nullable=False)
     image_path: Mapped[str | None] = mapped_column(Text, nullable=True)
@@ -584,15 +607,15 @@ class GeolocationEstimate(Base):
     longitude: Mapped[float | None] = mapped_column(Float, nullable=True)
     coordinate_method: Mapped[str] = mapped_column(String(64), nullable=False)
     coordinate_status: Mapped[str] = mapped_column(String(50), nullable=False)
-    selected_frame_index: Mapped[int] = mapped_column(Integer, nullable=False)
+    selected_frame_index: Mapped[int | None] = mapped_column(Integer, nullable=True)
     selected_telemetry_index: Mapped[int | None] = mapped_column(Integer, nullable=True)
-    source_video: Mapped[str] = mapped_column(Text, nullable=False)
+    source_video: Mapped[str | None] = mapped_column(Text, nullable=True)
     source_srt: Mapped[str | None] = mapped_column(Text, nullable=True)
-    gps_neighbourhood_size: Mapped[int] = mapped_column(Integer, nullable=False)
+    gps_neighbourhood_size: Mapped[int] = mapped_column(Integer, default=0, nullable=False)
     gps_repeat_count: Mapped[int] = mapped_column(Integer, default=0, nullable=False)
     gps_cluster_size: Mapped[int] = mapped_column(Integer, default=0, nullable=False)
     gps_dispersion_meters: Mapped[float | None] = mapped_column(Float, nullable=True)
-    top_view_suitability: Mapped[float] = mapped_column(Float, nullable=False)
+    top_view_suitability: Mapped[float | None] = mapped_column(Float, nullable=True)
     coordinate_quality_score: Mapped[float] = mapped_column(Float, nullable=False)
     review_required: Mapped[bool] = mapped_column(Boolean, default=False, nullable=False)
     review_reason: Mapped[str | None] = mapped_column(Text, nullable=True)

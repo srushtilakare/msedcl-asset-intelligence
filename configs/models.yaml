@@ -1,5 +1,16 @@
 version: "1.0"
 
+detection:
+  # Experimental initial configuration; evaluate on field footage via cached replay
+  candidate_collection_threshold: 0.25
+  acceptance_confidence_threshold: 0.60
+  filtering_mode: "two_stage_collect"  # "two_stage_collect" | "strict_inference"
+
+tracking:
+  new_track_confidence_threshold: 0.60
+  existing_track_support_threshold: 0.35
+  allow_low_confidence_new_tracks: false
+
 models:
   pole_detector:
     name: "pole_detector"
@@ -12,9 +23,13 @@ models:
     batch_size: 1
     input_width: 1280
     input_height: 1280
-    confidence_threshold: 0.35
+    confidence_threshold: 0.60
+    candidate_collection_threshold: 0.25
+    acceptance_confidence_threshold: 0.60
     iou_threshold: 0.45
     model_version: "rtdetr_x_fresh_1280_v8.4.80"
+    supported_classes:
+      - "electrical_pole"
     class_mapping:
       0: "electrical_pole"
     preprocessing:

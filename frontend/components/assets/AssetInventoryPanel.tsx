@@ -265,7 +265,7 @@ export function AssetInventoryPanel({ surveyId }: { surveyId: string }) {
                         </td>
                         <td className="p-2 font-mono text-[11px] tabular-nums">
                           {a.latitude !== null && a.longitude !== null
-                            ? `${a.latitude.toFixed(6)}, ${a.longitude.toFixed(6)}`
+                            ? `${a.latitude.toFixed(8)}, ${a.longitude.toFixed(8)}`
                             : "Unavailable"}
                         </td>
                         <td className="p-2 font-mono text-[11px] tabular-nums">
@@ -282,13 +282,25 @@ export function AssetInventoryPanel({ surveyId }: { surveyId: string }) {
                             : "Unavailable"}
                         </td>
                         <td className="p-2 font-mono text-[10px] text-muted-foreground">
-                          <div className="max-w-[180px] truncate" title={a.source_video || ""}>
-                            {a.source_video ? a.source_video.split(/[\\/]/).pop() : "—"}
-                          </div>
-                          <div>
-                            Src #{a.source_frame_index ?? "—"} · Global #{a.global_frame_index ?? "—"}
-                          </div>
-                          <div>{a.recording_timestamp || "—"}</div>
+                          {a.source_type === "geotagged_images" ? (
+                            <>
+                              <div className="max-w-[180px] truncate font-medium text-foreground" title={a.source_image_path || ""}>
+                                {a.source_image_filename || a.source_video || "—"}
+                              </div>
+                              <div>{a.capture_timestamp || a.recording_timestamp || "—"}</div>
+                              <div>{a.coordinate_source || "image_metadata"}</div>
+                            </>
+                          ) : (
+                            <>
+                              <div className="max-w-[180px] truncate" title={a.source_video || ""}>
+                                {a.source_video ? a.source_video.split(/[\\/]/).pop() : "—"}
+                              </div>
+                              <div>
+                                Src #{a.source_frame_index ?? "—"} · Global #{a.global_frame_index ?? "—"}
+                              </div>
+                              <div>{a.recording_timestamp || "—"}</div>
+                            </>
+                          )}
                         </td>
                         <td className="p-2">
                           <StatusBadge status={a.review_required ? "requires_review" : "confident"} />

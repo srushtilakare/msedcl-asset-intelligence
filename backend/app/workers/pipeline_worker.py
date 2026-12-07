@@ -12,10 +12,11 @@ from sqlalchemy import select
 from sqlalchemy.orm import Session, sessionmaker
 
 from backend.app.core.config import settings
-from backend.app.database.models import ProcessingJob
+from backend.app.database.models import ProcessingJob, SurveyRun
 from backend.app.database.session import SessionLocal
 from backend.app.engines.models.registry import ModelRegistry
 from backend.app.repositories import pipeline_repository as repo
+from backend.app.services.image_pipeline_orchestrator import IMAGE_PIPELINE_STAGES
 from backend.app.services.pipeline_orchestrator import PIPELINE_STAGES, PipelineOrchestrator
 
 logger = logging.getLogger(__name__)
@@ -90,13 +91,24 @@ class LocalPipelineWorker:
                 else ("stage" if target_stage else (mode or "full"))
             )
 
+            run_rec = db.get(SurveyRun, survey_run_id)
+            eff_input_type = (
+                (job_config or {}).get("input_type")
+                or (run_rec.input_type if run_rec is not None else "video_srt")
+            )
+            stage_list = (
+                IMAGE_PIPELINE_STAGES
+                if eff_input_type == "geotagged_images"
+                else PIPELINE_STAGES
+            )
+
             job = repo.create_processing_job(
                 db,
                 survey_run_id=survey_run_id,
                 mode=resolved_mode,
                 device=eff_device,
                 sample_interval=eff_interval,
-                stage_names=PIPELINE_STAGES,
+                stage_names=stage_list,
                 config_dict=job_config,
             )
             repo.update_job_status(db, job.id, status="pending")

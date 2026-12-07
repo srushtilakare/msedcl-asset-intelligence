@@ -9,7 +9,7 @@ import { StatusBadge } from "@/components/shared/StatusBadge";
 import { EmptyState } from "@/components/shared/EmptyState";
 import { surveyService } from "@/services/survey-service";
 import { useSurveyContext } from "@/components/layout/SurveyContext";
-import type { Feeder, NetworkType, Substation, SurveyListItem } from "@/types";
+import type { Feeder, ImageProcessingMode, InputType, NetworkType, Substation, SurveyListItem } from "@/types";
 
 export default function SurveysPage() {
   const { setContext } = useSurveyContext();
@@ -19,6 +19,9 @@ export default function SurveysPage() {
   const [selectedSub, setSelectedSub] = useState("");
   const [selectedFeeder, setSelectedFeeder] = useState("");
   const [selectedNet, setSelectedNet] = useState<NetworkType>("HT");
+  const [inputType, setInputType] = useState<InputType>("video_srt");
+  const [imageMode, setImageMode] = useState<ImageProcessingMode>("individual_pole_images");
+  const [recursiveScan, setRecursiveScan] = useState(true);
   const [newName, setNewName] = useState("");
   const [search, setSearch] = useState("");
   const [loading, setLoading] = useState(true);
@@ -75,7 +78,12 @@ export default function SurveysPage() {
     }
     setError(null);
     try {
-      await surveyService.createSurveyRun(ws.id, { name: newName.trim() });
+      await surveyService.createSurveyRun(ws.id, {
+        name: newName.trim(),
+        input_type: inputType,
+        image_processing_mode: inputType === "geotagged_images" ? imageMode : null,
+        recursive_scan: recursiveScan,
+      });
       setNewName("");
       await load();
     } catch (err) {
@@ -169,6 +177,56 @@ export default function SurveysPage() {
                   ))}
                 </div>
               </div>
+              <div>
+                <label className="mb-1 block text-xs font-medium">Input Source Workflow</label>
+                <div className="grid grid-cols-2 gap-1.5">
+                  <button
+                    type="button"
+                    onClick={() => setInputType("video_srt")}
+                    className={`rounded-md border py-1.5 text-[11px] font-semibold ${
+                      inputType === "video_srt"
+                        ? "border-primary bg-primary text-primary-foreground"
+                        : "bg-background text-muted-foreground"
+                    }`}
+                  >
+                    Video + SRT
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => setInputType("geotagged_images")}
+                    className={`rounded-md border py-1.5 text-[11px] font-semibold ${
+                      inputType === "geotagged_images"
+                        ? "border-primary bg-primary text-primary-foreground"
+                        : "bg-background text-muted-foreground"
+                    }`}
+                  >
+                    Geotagged Images
+                  </button>
+                </div>
+              </div>
+              {inputType === "geotagged_images" && (
+                <div className="space-y-2 rounded-md border bg-muted/20 p-2 text-[11px]">
+                  <div>
+                    <label className="mb-1 block font-medium">Image Mode</label>
+                    <select
+                      value={imageMode}
+                      onChange={(e) => setImageMode(e.target.value as ImageProcessingMode)}
+                      className="w-full rounded border bg-background px-2 py-1 text-xs"
+                    >
+                      <option value="individual_pole_images">Individual Pole Images (Default)</option>
+                      <option value="original_scene_images">Original Scene Images (Detect Poles)</option>
+                    </select>
+                  </div>
+                  <label className="inline-flex items-center gap-1.5">
+                    <input
+                      type="checkbox"
+                      checked={recursiveScan}
+                      onChange={(e) => setRecursiveScan(e.target.checked)}
+                    />
+                    Recursive Subfolder Scan
+                  </label>
+                </div>
+              )}
               <div>
                 <label className="mb-1 block text-xs font-medium">Survey Name *</label>
                 <input

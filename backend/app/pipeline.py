@@ -140,6 +140,23 @@ def build_parser() -> argparse.ArgumentParser:
         action="store_true",
         help="Inspect configured model availability and exit.",
     )
+    parser.add_argument(
+        "--input-type",
+        choices=["video_srt", "geotagged_images"],
+        default="video_srt",
+        help="Input workflow mode (video_srt or geotagged_images).",
+    )
+    parser.add_argument(
+        "--image-mode",
+        choices=["individual_pole_images", "original_scene_images"],
+        default=None,
+        help="Sub-mode when --input-type=geotagged_images.",
+    )
+    parser.add_argument(
+        "--no-recursive",
+        action="store_true",
+        help="Disable recursive image directory scanning.",
+    )
     return parser
 
 
@@ -166,7 +183,14 @@ def main(argv: list[str] | None = None) -> int:
                 print(f"ERROR: SurveyRun not found: {args.survey_id}", file=sys.stderr)
                 return 1
             if args.input_folder:
-                repo.register_source_folder(db, run.id, args.input_folder)
+                repo.register_source_folder(
+                    db,
+                    run.id,
+                    args.input_folder,
+                    input_type=args.input_type if args.input_type != "video_srt" else None,
+                    image_processing_mode=args.image_mode,
+                    recursive_scan=not args.no_recursive,
+                )
         else:
             folder_resolved = str(Path(args.input_folder).expanduser().resolve())
             run = repo.ensure_cli_survey_run(
@@ -177,6 +201,15 @@ def main(argv: list[str] | None = None) -> int:
                 survey_name=args.survey_name,
                 source_folder=folder_resolved,
             )
+            if args.input_type == "geotagged_images":
+                repo.register_source_folder(
+                    db,
+                    run.id,
+                    folder_resolved,
+                    input_type="geotagged_images",
+                    image_processing_mode=args.image_mode or "individual_pole_images",
+                    recursive_scan=not args.no_recursive,
+                )
 
         mode = "prepare_only" if args.prepare_only else ("detect_only" if args.detect_only else "full")
         registry = ModelRegistry(
@@ -196,6 +229,10 @@ def main(argv: list[str] | None = None) -> int:
             job_cfg["detection_image_size"] = args.imgsz
         if args.annotated_resolution is not None:
             job_cfg["annotated_video_resolution"] = args.annotated_resolution
+        if args.input_type == "geotagged_images":
+            job_cfg["input_type"] = "geotagged_images"
+            job_cfg["image_processing_mode"] = args.image_mode or "individual_pole_images"
+            job_cfg["recursive_scan"] = not args.no_recursive
 
         orchestrator = PipelineOrchestrator(db, model_registry=registry)
         result = orchestrator.run(

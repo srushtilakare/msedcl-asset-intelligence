@@ -169,7 +169,11 @@ def build_geolocation_selection_report(
         elif est_status in {"missing_telemetry", "invalid_coordinate"} or g.selected_telemetry_index is None:
             missing_or_invalid_tel_assets += 1
 
-        if prov.get("camera_orientation") is None:
+        cam_orient = prov.get("camera_orientation")
+        has_gimbal_orient = isinstance(cam_orient, dict) and any(
+            cam_orient.get(k) is not None for k in ("gimbal_pitch", "gimbal_roll", "gimbal_yaw")
+        )
+        if not has_gimbal_orient:
             missing_camera_orientation += 1
 
         if prim.get("boundary_restrictions"):
@@ -199,11 +203,16 @@ def build_geolocation_selection_report(
         "effective_config": dict(effective_config or {}),
         "summary": {
             "total_physical_assets": total,
+            "assets_with_valid_coordinates": sum(1 for g in geo_results if is_valid_coordinate(g.latitude, g.longitude)),
+            "assets_with_unavailable_coordinates": sum(
+                1 for g in geo_results if not is_valid_coordinate(g.latitude, g.longitude)
+            ),
             "assets_with_eligible_top_view": eligible_top_view_assets,
             "assets_with_missing_top_view": missing_top_view_assets,
             "assets_with_valid_synchronized_telemetry": valid_sync_telemetry_assets,
             "assets_with_missing_or_invalid_telemetry": missing_or_invalid_tel_assets,
             "assets_with_supported_coordinate_estimates": status_dist.get("supported_drone_coordinate_estimate", 0),
+            "assets_with_fallback_coordinates": status_dist.get("fallback_coordinate_estimate", 0),
             "assets_requiring_coordinate_review": sum(1 for g in geo_results if g.review_required),
             "assets_with_ambiguous_coordinates": status_dist.get("ambiguous_coordinate", 0),
             "coordinate_evidence_status_distribution": status_dist,

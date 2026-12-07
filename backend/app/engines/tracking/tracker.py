@@ -319,6 +319,9 @@ def _score_pair(
     iou_threshold: float,
     max_center_distance_ratio: float,
     same_clip_only: bool,
+    local_dist_ratio_limit: float = 2.4,
+    spatial_min_score: float = 0.45,
+    min_scale_similarity: float = 0.45,
 ) -> tuple[bool, float, float, str, str | None]:
     """
     Evaluate conservative multi-factor compatibility between `track` and `det`.
@@ -368,14 +371,14 @@ def _score_pair(
         return True, round(score, 4), best_iou, "iou_and_motion", None
 
     # Path 2: Spatial + geometry continuation (e.g., fast drone camera pan or sparse sampling)
-    if scale_sim < 0.45 or aspect_sim < 0.45:
+    if scale_sim < min_scale_similarity or aspect_sim < min_scale_similarity:
         return False, 0.0, best_iou, "rejected", "scale_or_aspect_mismatch"
 
-    if min_dist_norm <= max_center_distance_ratio and local_dist_ratio <= 2.4:
+    if min_dist_norm <= max_center_distance_ratio and local_dist_ratio <= local_dist_ratio_limit:
         score = 0.25 * best_iou + 0.45 * center_score + 0.30 * geom_score
         # Cap pure spatial match below 0.85 so direct IoU matches naturally take precedence
         score = min(0.84, score)
-        if score >= 0.45:
+        if score >= spatial_min_score:
             return True, round(score, 4), best_iou, "spatial_motion_continuation", None
 
     return False, round(best_iou, 4), best_iou, "rejected", "iou_and_spatial_gate_failed"
@@ -406,13 +409,26 @@ class ByteTrackStyleTracker:
         max_center_distance_ratio: float | None = None,
         ambiguity_margin: float | None = None,
         same_clip_only: bool = True,
+        local_dist_ratio_limit: float = 2.4,
+        spatial_min_score: float = 0.45,
+        min_scale_similarity: float = 0.45,
+        enable_camera_motion_compensation: bool = False,
+        suppress_same_frame_duplicates: bool = False,
+        same_frame_iou_threshold: float = 0.50,
+        allow_low_confidence_new_tracks: bool = True,
     ) -> None:
         self.session_id = session_id
         self.high_conf_threshold = float(
             high_conf_threshold if high_conf_threshold is not None else settings.tracker_high_conf_threshold
         )
         self.low_conf_threshold = float(
-            low_conf_threshold if low_conf_threshold is not None else settings.tracker_low_conf_threshold
+            low_conf_threshold
+            if low_conf_threshold is not None
+            else (
+                settings.tracker_low_conf_threshold
+                if not allow_low_confidence_new_tracks
+                else min(0.15, settings.tracker_low_conf_threshold)
+            )
         )
         self.candidate_min_confidence = (
             float(candidate_min_confidence)
@@ -441,6 +457,13 @@ class ByteTrackStyleTracker:
             ambiguity_margin if ambiguity_margin is not None else settings.tracker_ambiguity_margin
         )
         self.same_clip_only = bool(same_clip_only)
+        self.local_dist_ratio_limit = float(local_dist_ratio_limit)
+        self.spatial_min_score = float(spatial_min_score)
+        self.min_scale_similarity = float(min_scale_similarity)
+        self.enable_camera_motion_compensation = bool(enable_camera_motion_compensation)
+        self.suppress_same_frame_duplicates = bool(suppress_same_frame_duplicates)
+        self.same_frame_iou_threshold = float(same_frame_iou_threshold)
+        self.allow_low_confidence_new_tracks = bool(allow_low_confidence_new_tracks)
 
         self._next_track_id = 1
         self._active_tracks: list[_ActiveTrack] = []
@@ -448,8 +471,13 @@ class ByteTrackStyleTracker:
 
         self._last_frame_idx: int | None = None
         self._last_frame_ts_ms: float | None = None
+        self._last_camera_shift: tuple[float, float] = (0.0, 0.0)
         self._step_dts_ms: list[float] = []
         self._total_detections_consumed = 0
+        self._suppressed_same_frame_duplicates = 0
+        self._low_conf_support_used_count = 0
+        self._filtered_low_conf_unmatched_count = 0
+        self._filtered_low_conf_candidates: list[dict[str, Any]] = []
         self._timestamp_fallback_frames = 0
         self._ambiguous_events: list[dict[str, Any]] = []
         self._rejected_reasons: Counter[str] = Counter()
@@ -507,9 +535,36 @@ class ByteTrackStyleTracker:
                     dcx, dcy, _, _ = _bbox_cxcywh(det.bounding_box)
                     shifts_x.append(dcx - lcx)
                     shifts_y.append(dcy - lcy)
-        if not shifts_x:
-            return 0.0, 0.0
-        return float(np.median(shifts_x)), float(np.median(shifts_y))
+
+        if not shifts_x and self.enable_camera_motion_compensation and tracks and high_dets:
+            # Also estimate median frame-to-frame camera translation from unambiguous geometry-consistent pairs
+            for tr in tracks:
+                lcx, lcy, lw, lh = _bbox_cxcywh(tr.last_bbox)
+                cand_shifts: list[tuple[float, float, float]] = []
+                for det in high_dets:
+                    if self.same_clip_only and int(det.source_clip_index) != tr.last_clip_index:
+                        continue
+                    dcx, dcy, dw, dh = _bbox_cxcywh(det.bounding_box)
+                    scale_w = min(dw, lw) / max(1.0, max(dw, lw))
+                    scale_h = min(dh, lh) / max(1.0, max(dh, lh))
+                    if scale_w < 0.65 or scale_h < 0.60:
+                        continue
+                    diag = max(1.0, math.hypot(float(det.image_width or 1920), float(det.image_height or 1080)))
+                    dist = math.hypot(dcx - lcx, dcy - lcy)
+                    if dist <= self.max_center_distance_ratio * diag:
+                        cand_shifts.append((dist, dcx - lcx, dcy - lcy))
+                if len(cand_shifts) == 1:
+                    _, sx, sy = cand_shifts[0]
+                    shifts_x.append(sx)
+                    shifts_y.append(sy)
+
+        if shifts_x:
+            shift = (float(np.median(shifts_x)), float(np.median(shifts_y)))
+            self._last_camera_shift = shift
+            return shift
+        if self.enable_camera_motion_compensation and tracks and any(tr.last_clip_index == int(high_dets[0].source_clip_index) for tr in tracks if high_dets):
+            return self._last_camera_shift
+        return 0.0, 0.0
 
     def _match_stage(
         self,
@@ -540,6 +595,9 @@ class ByteTrackStyleTracker:
                     iou_threshold=self.iou_threshold,
                     max_center_distance_ratio=self.max_center_distance_ratio,
                     same_clip_only=self.same_clip_only,
+                    local_dist_ratio_limit=self.local_dist_ratio_limit,
+                    spatial_min_score=self.spatial_min_score,
+                    min_scale_similarity=self.min_scale_similarity,
                 )
                 iou_mat[ti, di] = pair_iou
                 if ok:
@@ -628,6 +686,20 @@ class ByteTrackStyleTracker:
         self._total_detections_consumed += len(detections)
         assigned: list[tuple[int, PoleDetectionRecord]] = []
 
+        if self.suppress_same_frame_duplicates and len(detections) > 1:
+            from backend.app.engines.tracking.candidate_verifier import (
+                suppress_same_frame_duplicate_detections,
+            )
+
+            filtered_dets, sup_ev = suppress_same_frame_duplicate_detections(
+                detections,
+                iou_threshold=self.same_frame_iou_threshold,
+            )
+            self._suppressed_same_frame_duplicates += len(sup_ev)
+            self._rejected_reasons["same_frame_duplicate_box"] += len(sup_ev)
+        else:
+            filtered_dets = detections
+
         cand_floor = (
             min(self.low_conf_threshold, self.candidate_min_confidence)
             if self.candidate_min_confidence is not None
@@ -636,7 +708,7 @@ class ByteTrackStyleTracker:
 
         high_dets: list[PoleDetectionRecord] = []
         low_dets: list[PoleDetectionRecord] = []
-        for det in detections:
+        for det in filtered_dets:
             conf = float(det.detection_confidence)
             if conf >= self.high_conf_threshold:
                 high_dets.append(det)
@@ -682,18 +754,37 @@ class ByteTrackStyleTracker:
             assigned.append((tr.track_id, det))
 
         # Stage 2: recover remaining tracks using lower-confidence detections (1-to-1)
-        rem_tracks = [self._active_tracks[ti] for ti in unmatched_track_idxs]
-        rem_pred_boxes = [pred_boxes[ti] for ti in unmatched_track_idxs]
-        matches_low, _, unmatched_low_idxs = self._match_stage(
-            rem_tracks,
-            rem_pred_boxes,
+        # Never allow low-confidence detections to attach to unconfirmed low-conf starts or weak proximity alone.
+        stage2_tracks: list[_ActiveTrack] = []
+        stage2_orig_idxs: list[int] = []
+        stage2_pred_boxes: list[list[float]] = []
+        for ti in unmatched_track_idxs:
+            tr = self._active_tracks[ti]
+            if not self.allow_low_confidence_new_tracks and not tr.has_high_conf:
+                continue
+            stage2_tracks.append(tr)
+            stage2_orig_idxs.append(ti)
+            stage2_pred_boxes.append(pred_boxes[ti])
+
+        matches_low, _, unmatched_stage2_low_idxs = self._match_stage(
+            stage2_tracks,
+            stage2_pred_boxes,
             low_dets,
             method_override="low_conf_recovery",
             frame_index=frame_index,
         )
+        matched_low_det_idxs: set[int] = set()
         for rel_ti, di, score, method, ambig_notes in matches_low:
             det = low_dets[di]
-            tr = rem_tracks[rel_ti]
+            tr = stage2_tracks[rel_ti]
+            if not self.allow_low_confidence_new_tracks:
+                # Require stronger spatio-temporal evidence for low-confidence support on an established track
+                pair_iou = max(compute_iou(stage2_pred_boxes[rel_ti], det.bounding_box), compute_iou(tr.last_bbox, det.bounding_box))
+                if pair_iou < self.iou_threshold and score < 0.55:
+                    self._rejected_reasons["low_conf_support_insufficient_evidence"] += 1
+                    continue
+            matched_low_det_idxs.add(di)
+            self._low_conf_support_used_count += 1
             elapsed_ms = max(0.0, current_ts_ms - tr.last_timestamp_ms)
             obs = self._to_observation(
                 det,
@@ -705,9 +796,10 @@ class ByteTrackStyleTracker:
                 ambiguity_reasons=ambig_notes,
             )
             tr.update(obs, is_high_conf=False, min_hits=self.min_hits)
-            orig_ti = unmatched_track_idxs[rel_ti]
+            orig_ti = stage2_orig_idxs[rel_ti]
             matched_track_set.add(orig_ti)
             assigned.append((tr.track_id, det))
+        unmatched_low_idxs = [i for i in range(len(low_dets)) if i not in matched_low_det_idxs]
 
         # Age unmatched tracks using timestamp duration and frame-gap guard
         eff_max_age_ms = self._effective_max_age_ms()
@@ -750,9 +842,24 @@ class ByteTrackStyleTracker:
             )
             assigned.append((tid, det))
 
-        # Retain isolated unmatched low-confidence candidates for review rather than dropping silently
+        # Unsupported low-confidence detections cannot initialize new tracks unless explicitly permitted.
         for di in unmatched_low_idxs:
             det = low_dets[di]
+            if not self.allow_low_confidence_new_tracks:
+                self._filtered_low_conf_unmatched_count += 1
+                self._rejected_reasons["unsupported_low_conf_no_existing_track"] += 1
+                if len(self._filtered_low_conf_candidates) < 2000:
+                    self._filtered_low_conf_candidates.append(
+                        {
+                            "reason": "unsupported_low_conf_no_existing_track",
+                            "frame_index": frame_index,
+                            "source_video": det.source_video,
+                            "confidence": round(float(det.detection_confidence), 5),
+                            "detected_class": det.detected_class,
+                            "bounding_box": list(det.bounding_box),
+                        }
+                    )
+                continue
             tid = self._next_track_id
             self._next_track_id += 1
             obs = self._to_observation(
@@ -791,6 +898,11 @@ class ByteTrackStyleTracker:
         """Return internal association, rejection, and ambiguity counters."""
         return {
             "total_detections_consumed": self._total_detections_consumed,
+            "low_conf_support_used_count": self._low_conf_support_used_count,
+            "filtered_low_conf_unmatched_count": self._filtered_low_conf_unmatched_count,
+            "allow_low_confidence_new_tracks": self.allow_low_confidence_new_tracks,
+            "new_track_confidence_threshold": self.high_conf_threshold,
+            "existing_track_support_threshold": self.low_conf_threshold,
             "timestamp_fallback_frames": self._timestamp_fallback_frames,
             "ambiguous_associations_count": len(self._ambiguous_events),
             "ambiguous_association_events": self._ambiguous_events[:200],

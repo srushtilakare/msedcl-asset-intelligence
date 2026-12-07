@@ -1,4 +1,6 @@
 export type NetworkType = "HT" | "LT";
+export type InputType = "video_srt" | "geotagged_images";
+export type ImageProcessingMode = "individual_pole_images" | "original_scene_images";
 
 export type ProcessingStatus =
   | "created"
@@ -47,6 +49,9 @@ export interface SurveyRun {
   workspace_id: string;
   name: string;
   source_folder: string | null;
+  input_type?: InputType;
+  image_processing_mode?: ImageProcessingMode | null;
+  recursive_scan?: boolean;
   status: string;
   created_at: string;
 }
@@ -56,6 +61,9 @@ export interface SurveyListItem {
   name: string;
   status: string;
   source_folder: string | null;
+  input_type?: InputType;
+  image_processing_mode?: ImageProcessingMode | null;
+  recursive_scan?: boolean;
   created_at: string;
   workspace_id: string;
   network_type: NetworkType;
@@ -83,6 +91,9 @@ export interface SurveyDetails {
   name: string;
   status: string;
   source_folder: string | null;
+  input_type?: InputType;
+  image_processing_mode?: ImageProcessingMode | null;
+  recursive_scan?: boolean;
   created_at: string;
   workspace: { id: string; network_type: NetworkType };
   feeder: { id: string; name: string; code: string | null };
@@ -163,26 +174,70 @@ export interface VideoSrtPairItem {
   srt_status?: string | null;
 }
 
+export interface ScannedImageItem {
+  image_index: number;
+  filename: string;
+  file_path: string;
+  relative_directory: string;
+  file_size_bytes: number;
+  image_format: string;
+  width: number;
+  height: number;
+  exif_orientation: number;
+  capture_timestamp: string | null;
+  has_valid_gps: boolean;
+  latitude: number | null;
+  longitude: number | null;
+  coordinate_source: string;
+  coordinate_status: string;
+  gps_conflict: boolean;
+  conflict_distance_meters?: number | null;
+  extraction_methods: string[];
+  is_exact_file_duplicate?: boolean;
+  is_decoded_content_duplicate?: boolean;
+  has_duplicate_filename?: boolean;
+  review_required: boolean;
+  review_reasons: string[];
+}
+
 export interface InputValidationManifest {
-  source_folder: string;
+  input_type?: InputType;
+  image_processing_mode?: ImageProcessingMode;
+  recursive_scan?: boolean;
+  folder_path?: string;
+  source_folder?: string;
   scanned_at?: string;
-  status: "valid" | "requires_review" | "invalid";
+  status: "valid" | "requires_review" | "invalid" | "ready" | "blocked";
   summary: {
-    total_videos: number;
-    total_srts: number;
-    matched_pairs: number;
-    missing_srt: number;
-    missing_video: number;
-    duplicate_groups: number;
+    total_videos?: number;
+    total_srts?: number;
+    matched_pairs?: number;
+    missing_srt?: number;
+    missing_video?: number;
+    duplicate_groups?: number;
     ambiguous_matches?: number;
-    empty_files: number;
+    empty_files?: number;
     unreadable_files?: number;
-    unknown_timestamps: number;
-    ignored_files: number;
-    total_video_size_mb: number;
+    unknown_timestamps?: number;
+    ignored_files?: number;
+    total_video_size_mb?: number;
+    // Image scan summary fields
+    total_images_found?: number;
+    valid_images?: number;
+    invalid_images?: number;
+    images_with_gps?: number;
+    images_without_gps?: number;
+    conflicting_metadata?: number;
+    exact_duplicates?: number;
+    decoded_content_duplicates?: number;
+    duplicate_filenames?: number;
+    possible_duplicate_groups?: number;
+    corrupted_files?: number;
   };
-  pairs: VideoSrtPairItem[];
-  issues: {
+  pairs?: VideoSrtPairItem[];
+  images?: ScannedImageItem[];
+  invalid_images?: Array<{ filename: string; file_path: string; status: string; reason: string }>;
+  issues?: {
     missing_srt: string[];
     missing_video: string[];
     duplicates: Array<Record<string, unknown>>;
@@ -299,7 +354,11 @@ export interface ProcessSurveyPayload {
   annotated_video_segment_frames?: number | null;
   logical_merge_only: boolean;
   detection_confidence_threshold?: number;
+  detection_candidate_collection_threshold?: number;
+  detection_filtering_mode?: "two_stage_collect" | "strict_inference";
   classification_confidence_threshold?: number;
+  tracker_low_conf_threshold?: number;
+  tracker_allow_low_confidence_new_tracks?: boolean;
   detection_image_size?: number | null;
   crop_padding?: number;
   max_duration_seconds?: number | null;
@@ -314,6 +373,10 @@ export interface ProcessSurveyPayload {
   top_view_min_suitability_score?: number;
   tracker_max_age_frames?: number;
   tracker_iou_threshold?: number;
+  tracklet_association_enabled?: boolean;
+  asset_grouping_auto_merge_enabled?: boolean;
+  candidate_verification_enabled?: boolean;
+  accuracy_profile?: "baseline" | "balanced" | "experimental_accuracy_improvement";
   enable_optional_attributes?: boolean;
   image_enhancement_enabled?: boolean;
   image_enhancement_profile?: "disabled" | "fast" | "balanced" | "quality_priority";
@@ -322,6 +385,15 @@ export interface ProcessSurveyPayload {
   multi_observation_classification_enabled?: boolean;
   classification_max_observations?: number;
   classification_fusion_method?: "primary_only" | "uniform_average" | "quality_weighted" | "robust_consensus";
+  input_type?: InputType;
+  image_processing_mode?: ImageProcessingMode;
+  recursive_scan?: boolean;
+  image_gps_extraction_enabled?: boolean;
+  image_duplicate_check_enabled?: boolean;
+  image_verification_enabled?: boolean;
+  image_detection_enabled?: boolean;
+  image_batch_size?: number;
+  image_detection_confidence_threshold?: number;
 }
 
 export interface LiveInferenceStatus {
@@ -430,6 +502,11 @@ export interface PhysicalAssetSummary {
   gps_dispersion_meters: number | null;
   pole_material: string | null;
   material_confidence?: number | null;
+  source_type?: InputType | string;
+  source_image_path?: string | null;
+  source_image_filename?: string | null;
+  capture_timestamp?: string | null;
+  coordinate_source?: string | null;
   source_video?: string | null;
   source_srt?: string | null;
   top_view_image_path?: string | null;
@@ -462,6 +539,12 @@ export interface PhysicalAssetDetail extends PhysicalAssetSummary {
     survey_name: string;
   } | null;
   supporting_track_ids: number[];
+  source_type?: string;
+  source_image_path?: string | null;
+  source_image_filename?: string | null;
+  capture_timestamp?: string | null;
+  coordinate_source?: string | null;
+  coordinate_provenance?: Record<string, unknown> | null;
   source_video: string | null;
   source_srt: string | null;
   top_view_image_path: string | null;
@@ -536,6 +619,11 @@ export interface PhysicalAssetDetail extends PhysicalAssetSummary {
 export interface GeolocationContextResponse {
   asset_id: string;
   asset_code: string;
+  source_type?: string;
+  source_image_filename?: string | null;
+  capture_timestamp?: string | null;
+  coordinate_source?: string | null;
+  coordinate_provenance?: Record<string, unknown> | null;
   window: number;
   selected_latitude: number | null;
   selected_longitude: number | null;
@@ -702,6 +790,14 @@ export interface SystemSettingsResponse {
     session_max_spatial_gap_meters: number;
     sync_tolerance_ms: number;
     detection_confidence_threshold: number;
+    detection_candidate_collection_threshold?: number;
+    detection_filtering_mode?: "two_stage_collect" | "strict_inference";
+    tracker_existing_track_support_threshold?: number;
+    tracker_allow_low_confidence_new_tracks?: boolean;
+    accuracy_profile?: "baseline" | "balanced" | "experimental_accuracy_improvement";
+    tracker_suppress_same_frame_duplicates?: boolean;
+    tracklet_association_enabled?: boolean;
+    asset_grouping_auto_merge_enabled?: boolean;
     classification_min_confidence: number;
     gps_neighbourhood_frames: number;
     gps_cluster_radius_meters: number;

@@ -12,6 +12,9 @@ class InputFolderRequest(BaseModel):
     model_config = ConfigDict(str_strip_whitespace=True)
 
     folder_path: str = Field(min_length=1, max_length=1000)
+    input_type: Literal["video_srt", "geotagged_images"] | None = None
+    image_processing_mode: Literal["individual_pole_images", "original_scene_images"] | None = None
+    recursive_scan: bool | None = None
 
 
 class ProcessSurveyRequest(BaseModel):
@@ -40,7 +43,9 @@ class ProcessSurveyRequest(BaseModel):
     logical_merge_only: bool = False
     target_stage: str | None = None
     probe_packets: bool = True
-    detection_confidence_threshold: float | None = Field(default=None, ge=0.0, le=1.0)
+    detection_confidence_threshold: float | None = Field(default=None, ge=0.25, le=0.95)
+    detection_candidate_collection_threshold: float | None = Field(default=None, ge=0.0, le=1.0)
+    detection_filtering_mode: Literal["two_stage_collect", "strict_inference"] | None = None
     classification_confidence_threshold: float | None = Field(default=None, ge=0.0, le=1.0)
     detection_image_size: int | None = Field(default=None, ge=128)
     detection_max_detections: int | None = Field(default=None, ge=1, le=1000)
@@ -84,6 +89,7 @@ class ProcessSurveyRequest(BaseModel):
     tracker_high_conf_threshold: float | None = Field(default=None, ge=0.05, le=1.0)
     tracker_low_conf_threshold: float | None = Field(default=None, ge=0.0, le=1.0)
     tracker_candidate_min_confidence: float | None = Field(default=None, ge=0.0, le=1.0)
+    tracker_allow_low_confidence_new_tracks: bool | None = None
     tracklet_association_enabled: bool | None = None
     tracklet_cross_clip_enabled: bool | None = None
     tracklet_within_clip_max_gap_seconds: float | None = Field(default=None, gt=0.0, le=120.0)
@@ -98,6 +104,10 @@ class ProcessSurveyRequest(BaseModel):
     asset_grouping_auto_merge_threshold: float | None = Field(default=None, ge=0.1, le=1.0)
     asset_grouping_ambiguity_margin: float | None = Field(default=None, ge=0.0, le=0.5)
     asset_grouping_retain_unconfirmed: bool | None = None
+    candidate_verification_enabled: bool | None = None
+    verification_min_det_confidence: float | None = Field(default=None, ge=0.0, le=1.0)
+    verification_low_conf_threshold: float | None = Field(default=None, ge=0.0, le=1.0)
+    accuracy_profile: Literal["baseline", "balanced", "experimental_accuracy_improvement"] | None = None
     enable_optional_attributes: bool | None = None
     image_enhancement_enabled: bool | None = None
     image_enhancement_profile: Literal["disabled", "fast", "balanced", "quality_priority"] | None = None
@@ -108,13 +118,34 @@ class ProcessSurveyRequest(BaseModel):
     multi_observation_classification_enabled: bool | None = None
     classification_max_observations: int | None = Field(default=None, ge=1, le=10)
     classification_fusion_method: Literal["primary_only", "uniform_average", "quality_weighted", "robust_consensus"] | None = None
+    input_type: Literal["video_srt", "geotagged_images"] | None = None
+    image_processing_mode: Literal["individual_pole_images", "original_scene_images"] | None = None
+    recursive_scan: bool | None = None
+    image_gps_extraction_enabled: bool | None = None
+    image_duplicate_check_enabled: bool | None = None
+    image_verification_enabled: bool | None = None
+    image_detection_enabled: bool | None = None
+    image_batch_size: int | None = Field(default=None, ge=1, le=64)
+    image_gps_conflict_threshold_meters: float | None = Field(default=None, gt=0.0, le=500.0)
+    image_duplicate_similarity_threshold: float | None = Field(default=None, ge=0.4, le=1.0)
+    image_duplicate_gps_radius_meters: float | None = Field(default=None, ge=0.5, le=200.0)
 
 
 class ManualReviewRequest(BaseModel):
     model_config = ConfigDict(str_strip_whitespace=True)
 
     reviewer: str = Field(min_length=1, max_length=150)
-    decision: Literal["approved", "corrected", "rejected", "flagged_duplicate", "unresolved"]
+    decision: Literal[
+        "approved",
+        "corrected",
+        "rejected",
+        "flagged_duplicate",
+        "unresolved",
+        "confirm_pole",
+        "reject_non_pole",
+        "confirm_duplicate",
+        "mark_distinct_poles",
+    ]
     reviewed_class: Literal["11kv_pole", "33kv_pole", "dtc", "lt_pole", "ht_lt_composite"] | None = None
     reviewed_latitude: float | None = Field(default=None, ge=-90.0, le=90.0)
     reviewed_longitude: float | None = Field(default=None, ge=-180.0, le=180.0)
@@ -122,11 +153,14 @@ class ManualReviewRequest(BaseModel):
     reviewed_top_view_frame: int | None = Field(default=None, ge=0)
     reviewed_classification_view_frame: int | None = Field(default=None, ge=0)
     reviewed_classification_image_path: str | None = Field(default=None, max_length=500)
+    duplicate_of_asset_code: str | None = Field(default=None, max_length=64)
+    false_positive_category: str | None = Field(default=None, max_length=100)
     notes: str | None = Field(default=None, max_length=1000)
 
 
 class RegenerateExportsRequest(BaseModel):
     export_policy: Literal["draft_include_proposed", "approved_only"] = "draft_include_proposed"
+    include_suspected_false_positives: bool = False
 
 
 class RuntimeSettingsUpdate(BaseModel):
@@ -143,7 +177,9 @@ class RuntimeSettingsUpdate(BaseModel):
     session_max_temporal_gap_seconds: float | None = Field(default=None, ge=1.0)
     session_max_spatial_gap_meters: float | None = Field(default=None, ge=1.0)
     sync_tolerance_ms: float | None = Field(default=None, ge=1.0)
-    detection_confidence_threshold: float | None = Field(default=None, ge=0.0, le=1.0)
+    detection_confidence_threshold: float | None = Field(default=None, ge=0.25, le=0.95)
+    detection_candidate_collection_threshold: float | None = Field(default=None, ge=0.0, le=1.0)
+    detection_filtering_mode: Literal["two_stage_collect", "strict_inference"] | None = None
     classification_min_confidence: float | None = Field(default=None, ge=0.0, le=1.0)
     gps_neighbourhood_frames: int | None = Field(default=None, ge=1, le=120)
     gps_cluster_radius_meters: float | None = Field(default=None, ge=0.5)
@@ -166,6 +202,17 @@ class RuntimeSettingsUpdate(BaseModel):
     multi_observation_classification_enabled: bool | None = None
     classification_max_observations: int | None = Field(default=None, ge=1, le=10)
     classification_fusion_method: Literal["primary_only", "uniform_average", "quality_weighted", "robust_consensus"] | None = None
+    input_type: Literal["video_srt", "geotagged_images"] | None = None
+    image_processing_mode: Literal["individual_pole_images", "original_scene_images"] | None = None
+    recursive_scan: bool | None = None
+    image_gps_extraction_enabled: bool | None = None
+    image_duplicate_check_enabled: bool | None = None
+    image_verification_enabled: bool | None = None
+    image_detection_enabled: bool | None = None
+    image_batch_size: int | None = Field(default=None, ge=1, le=64)
+    image_gps_conflict_threshold_meters: float | None = Field(default=None, gt=0.0, le=500.0)
+    image_duplicate_similarity_threshold: float | None = Field(default=None, ge=0.4, le=1.0)
+    image_duplicate_gps_radius_meters: float | None = Field(default=None, ge=0.5, le=200.0)
 
 
 class StageResultResponse(BaseModel):
@@ -222,6 +269,11 @@ class PhysicalAssetSummaryResponse(BaseModel):
     gps_dispersion_meters: float | None
     pole_material: str | None
     material_confidence: float | None = None
+    source_type: str = "video_srt"
+    source_image_path: str | None = None
+    source_image_filename: str | None = None
+    capture_timestamp: str | None = None
+    coordinate_source: str | None = None
     source_video: str | None = None
     source_srt: str | None = None
     top_view_image_path: str | None = None

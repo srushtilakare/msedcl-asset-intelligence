@@ -47,6 +47,7 @@ def build_detection_coverage_report(
     empty_run_threshold_frames: int = 10,
     adaptive_recovery_summary: dict[str, Any] | None = None,
     secondary_inference_summary: dict[str, Any] | None = None,
+    filtering_summary: dict[str, Any] | None = None,
 ) -> dict[str, Any]:
     """
     Build structured frame-level detection coverage and throughput diagnostics.
@@ -138,9 +139,39 @@ def build_detection_coverage_report(
             else:
                 size_buckets["medium"] += 1
 
-    low_conf_count = sum(1 for d in detections if d.get("candidate_quality") == "low_confidence_candidate")
+    low_conf_count = sum(1 for d in detections if d.get("candidate_quality") in {"low_confidence_candidate", "low_confidence_support_candidate"})
     rej_list = rejected_candidates or []
     rej_breakdown = dict(Counter(str(r.get("reason") or "unknown") for r in rej_list))
+    accepted_det_count = sum(1 for d in detections if d.get("acceptance_status", "accepted") == "accepted")
+    support_cand_count = sum(1 for d in detections if d.get("acceptance_status") == "support_candidate")
+    invalid_bbox_reasons = {
+        "invalid_bbox_length",
+        "non_finite_coords",
+        "zero_or_negative_area",
+        "out_of_bounds",
+        "below_min_size",
+        "invalid_tile_bbox",
+        "empty_crop",
+    }
+    invalid_bbox_count = sum(rej_breakdown.get(r, 0) for r in invalid_bbox_reasons)
+    unsupported_class_count = rej_breakdown.get("unsupported_detection_class", 0)
+    filtered_low_conf_count = (
+        rej_breakdown.get("below_confidence_threshold", 0)
+        + rej_breakdown.get("unsupported_low_conf_no_existing_track", 0)
+    )
+    computed_filtering = {
+        "raw_detector_predictions": len(detections) + len(rej_list),
+        "accepted_detections": accepted_det_count,
+        "support_candidates_retained": support_cand_count,
+        "filtered_low_confidence_detections": filtered_low_conf_count,
+        "invalid_bounding_boxes": invalid_bbox_count,
+        "unsupported_detector_classes": unsupported_class_count,
+        "low_confidence_observations_used_for_track_support": 0,
+        "suspicious_high_confidence_candidates": 0,
+        "final_physical_asset_candidates": 0,
+    }
+    if filtering_summary:
+        computed_filtering.update(filtering_summary)
 
     n_proc = len(processed_frames)
     throughput_fps = round(n_proc / total_wall_seconds, 3) if total_wall_seconds > 0 and n_proc > 0 else None
@@ -260,6 +291,7 @@ def build_detection_coverage_report(
             "low_confidence_candidates_count": low_conf_count,
             "rejected_candidates_count": len(rej_list),
             "rejected_reasons_breakdown": rej_breakdown,
+            "filtering_summary": computed_filtering,
             "confidence_distribution": {
                 **_numeric_summary(confidences),
                 "histogram": conf_hist,

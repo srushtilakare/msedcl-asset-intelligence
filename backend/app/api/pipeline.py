@@ -37,6 +37,10 @@ from backend.app.engines.input.folder_scanner import (
     save_input_manifest,
     scan_input_folder,
 )
+from backend.app.engines.input.image_scanner import (
+    save_image_input_validation_report,
+    scan_image_folder,
+)
 from backend.app.engines.models.config_loader import ModelConfigError, load_models_config
 from backend.app.engines.models.registry import ModelRegistry, resolve_inference_device
 from backend.app.engines.models.runtime_utils import detect_cpu_topology, get_runtime_capabilities
@@ -234,6 +238,17 @@ def _extract_job_config(payload: ProcessSurveyRequest) -> dict[str, Any]:
         "multi_observation_classification_enabled": payload.multi_observation_classification_enabled,
         "classification_max_observations": payload.classification_max_observations,
         "classification_fusion_method": payload.classification_fusion_method,
+        "input_type": payload.input_type,
+        "image_processing_mode": payload.image_processing_mode,
+        "recursive_scan": payload.recursive_scan,
+        "image_gps_extraction_enabled": payload.image_gps_extraction_enabled,
+        "image_duplicate_check_enabled": payload.image_duplicate_check_enabled,
+        "image_verification_enabled": payload.image_verification_enabled,
+        "image_detection_enabled": payload.image_detection_enabled,
+        "image_batch_size": payload.image_batch_size,
+        "image_gps_conflict_threshold_meters": payload.image_gps_conflict_threshold_meters,
+        "image_duplicate_similarity_threshold": payload.image_duplicate_similarity_threshold,
+        "image_duplicate_gps_radius_meters": payload.image_duplicate_gps_radius_meters,
     }
 
 
@@ -432,6 +447,9 @@ def list_all_surveys(db: DBSession):
                 "name": run.name,
                 "status": run.status,
                 "source_folder": run.source_folder,
+                "input_type": getattr(run, "input_type", "video_srt"),
+                "image_processing_mode": getattr(run, "image_processing_mode", None),
+                "recursive_scan": bool(getattr(run, "recursive_scan", True)),
                 "created_at": run.created_at.isoformat(),
                 "workspace_id": ws.id,
                 "network_type": ws.network_type,
@@ -509,6 +527,9 @@ def get_survey_details(survey_id: str, db: DBSession):
         "name": run.name,
         "status": run.status,
         "source_folder": run.source_folder,
+        "input_type": getattr(run, "input_type", "video_srt"),
+        "image_processing_mode": getattr(run, "image_processing_mode", None),
+        "recursive_scan": bool(getattr(run, "recursive_scan", True)),
         "created_at": run.created_at.isoformat(),
         "workspace": {
             "id": ws.id,
@@ -612,15 +633,43 @@ def register_survey_input_folder(
 ):
     _get_survey_or_404(db, survey_id)
     resolved = _resolve_safe_directory(payload.folder_path)
-    return repo.register_source_folder(db, survey_id, str(resolved))
+    return repo.register_source_folder(
+        db,
+        survey_id,
+        str(resolved),
+        input_type=payload.input_type,
+        image_processing_mode=payload.image_processing_mode,
+        recursive_scan=payload.recursive_scan,
+    )
 
 
 @router.post("/surveys/{survey_id}/scan")
-def scan_survey_input(survey_id: str, db: DBSession):
+def scan_survey_input(
+    survey_id: str,
+    db: DBSession,
+    recursive: bool | None = Query(default=None),
+    image_processing_mode: str | None = Query(default=None),
+):
     run = _get_survey_or_404(db, survey_id)
     if not run.source_folder:
         raise HTTPException(status_code=400, detail="Survey run has no registered input folder.")
     _resolve_safe_directory(run.source_folder)
+
+    if getattr(run, "input_type", "video_srt") == "geotagged_images":
+        eff_rec = bool(recursive) if recursive is not None else bool(getattr(run, "recursive_scan", True))
+        eff_mode = image_processing_mode or getattr(run, "image_processing_mode", None) or "individual_pole_images"
+        report = scan_image_folder(
+            run.source_folder,
+            recursive=eff_rec,
+            image_processing_mode=eff_mode,
+        )
+        manifest_path = settings.processed_data_dir / survey_id / "manifests" / "input_manifest.json"
+        val_rep_path = settings.processed_data_dir / survey_id / "reports" / "image_input_validation_report.json"
+        save_image_input_validation_report(report, manifest_path)
+        save_image_input_validation_report(report, val_rep_path)
+        repo.save_source_files_from_image_scan(db, survey_id, report)
+        return json.loads(manifest_path.read_text(encoding="utf-8"))
+
     report = scan_input_folder(run.source_folder)
     manifest_path = settings.processed_data_dir / survey_id / "manifests" / "input_manifest.json"
     save_input_manifest(report, manifest_path)
@@ -635,6 +684,8 @@ def get_survey_input_validation(survey_id: str, db: DBSession):
     if not manifest_path.is_file():
         raise HTTPException(status_code=404, detail="Input validation manifest not found. Run scan first.")
     report = json.loads(manifest_path.read_text(encoding="utf-8"))
+    if report.get("input_type") == "geotagged_images":
+        return report
     return _enrich_input_report_with_metadata(survey_id, report, include_sessions=False)
 
 
@@ -1752,6 +1803,16 @@ def get_asset_details(asset_id: str, db: DBSession):
         "gps_dispersion_meters": asset.gps_dispersion_meters,
         "pole_material": asset.pole_material,
         "material_confidence": asset.material_confidence,
+        "source_type": getattr(asset, "source_type", "video_srt"),
+        "source_image_path": getattr(asset, "source_image_path", None),
+        "source_image_filename": getattr(asset, "source_image_filename", None),
+        "capture_timestamp": getattr(asset, "capture_timestamp", None),
+        "coordinate_source": getattr(asset, "coordinate_source", None),
+        "coordinate_provenance": (
+            json.loads(asset.coordinate_provenance_json)
+            if getattr(asset, "coordinate_provenance_json", None)
+            else None
+        ),
         "source_video": asset.source_video,
         "source_srt": asset.source_srt,
         "source_frame_index": asset.source_frame_index,
@@ -1880,12 +1941,26 @@ def get_asset_geolocation_context(
         / "master_telemetry.jsonl"
     )
     if not telemetry_path.is_file() or center_idx is None:
+        img_prov = (
+            json.loads(asset.coordinate_provenance_json)
+            if getattr(asset, "coordinate_provenance_json", None)
+            else None
+        )
         return {
             "asset_id": asset.id,
             "asset_code": asset.asset_code,
+            "source_type": getattr(asset, "source_type", "video_srt"),
+            "source_image_filename": getattr(asset, "source_image_filename", None),
+            "capture_timestamp": getattr(asset, "capture_timestamp", None),
+            "coordinate_source": getattr(asset, "coordinate_source", None),
+            "coordinate_provenance": img_prov,
             "window": window,
             "selected_latitude": asset.latitude,
             "selected_longitude": asset.longitude,
+            "selected_telemetry_index": center_idx,
+            "coordinate_status": asset.coordinate_status,
+            "coordinate_method": asset.coordinate_method,
+            "gps_dispersion_meters": asset.gps_dispersion_meters,
             "entries": [],
         }
 
@@ -1935,6 +2010,7 @@ def get_asset_geolocation_context(
         "window": window,
         "selected_latitude": rep_lat,
         "selected_longitude": rep_lon,
+        "selected_telemetry_index": center_idx,
         "coordinate_status": asset.coordinate_status,
         "coordinate_method": asset.coordinate_method,
         "gps_dispersion_meters": asset.gps_dispersion_meters,
@@ -1992,6 +2068,8 @@ def submit_asset_review(
             reviewed_top_view_frame=payload.reviewed_top_view_frame,
             reviewed_classification_view_frame=payload.reviewed_classification_view_frame,
             reviewed_classification_image_path=payload.reviewed_classification_image_path,
+            duplicate_of_asset_code=payload.duplicate_of_asset_code,
+            false_positive_category=payload.false_positive_category,
             notes=payload.notes,
         )
     except ValueError as exc:
@@ -2054,8 +2132,14 @@ def regenerate_survey_exports(
 ):
     _get_survey_or_404(db, survey_id)
     policy = payload.export_policy if payload is not None else "draft_include_proposed"
+    include_fp = bool(payload.include_suspected_false_positives) if payload is not None else False
     try:
-        exports = repo.regenerate_exports_from_db(db, survey_id, export_policy=policy)
+        exports = repo.regenerate_exports_from_db(
+            db,
+            survey_id,
+            export_policy=policy,
+            include_suspected_false_positives=include_fp,
+        )
         return {"survey_run_id": survey_id, "regenerated": True, "exports": exports}
     except ValueError as exc:
         raise HTTPException(status_code=404, detail=str(exc)) from exc
@@ -2385,6 +2469,14 @@ def get_application_settings():
             "session_max_spatial_gap_meters": settings.session_max_spatial_gap_meters,
             "sync_tolerance_ms": settings.sync_tolerance_ms,
             "detection_confidence_threshold": settings.detection_confidence_threshold,
+            "detection_candidate_collection_threshold": settings.detection_candidate_collection_threshold,
+            "detection_filtering_mode": settings.detection_filtering_mode,
+            "tracker_existing_track_support_threshold": settings.tracker_low_conf_threshold,
+            "tracker_allow_low_confidence_new_tracks": settings.tracker_allow_low_confidence_new_tracks,
+            "accuracy_profile": settings.accuracy_profile,
+            "tracker_suppress_same_frame_duplicates": settings.tracker_suppress_same_frame_duplicates,
+            "tracklet_association_enabled": settings.tracklet_association_enabled,
+            "asset_grouping_auto_merge_enabled": settings.asset_grouping_auto_merge_enabled,
             "classification_min_confidence": settings.classification_min_confidence,
             "gps_neighbourhood_frames": settings.gps_neighbourhood_frames,
             "gps_cluster_radius_meters": settings.gps_cluster_radius_meters,

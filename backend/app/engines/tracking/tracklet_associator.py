@@ -136,7 +136,7 @@ def _classify_obs_view(obs: TrackObservation) -> str:
 
 def compute_lightweight_appearance_descriptor(crop_path: str | None) -> np.ndarray | None:
     """
-    Compute a compact normalized HSV histogram descriptor from an existing crop image.
+    Compute a compact normalized HSV + gradient-edge structure descriptor from an existing crop.
 
     Returns None when the crop file is absent or unreadable; missing evidence is never
     substituted with a synthetic match.
@@ -151,12 +151,32 @@ def compute_lightweight_appearance_descriptor(crop_path: str | None) -> np.ndarr
         return None
     resized = cv2.resize(img, (48, 96), interpolation=cv2.INTER_AREA)
     hsv = cv2.cvtColor(resized, cv2.COLOR_BGR2HSV)
-    hist = cv2.calcHist([hsv], [0, 1], None, [16, 8], [0, 180, 0, 256]).astype(np.float32)
-    flat = hist.reshape(-1)
-    norm = float(np.linalg.norm(flat))
+    hist = cv2.calcHist([hsv], [0, 1], None, [12, 8], [0, 180, 0, 256]).astype(np.float32).reshape(-1)
+    h_norm = float(np.linalg.norm(hist))
+    if h_norm > 1e-8 and math.isfinite(h_norm):
+        hist = hist / h_norm
+
+    gray = cv2.cvtColor(resized, cv2.COLOR_BGR2GRAY)
+    gx = cv2.Sobel(gray, cv2.CV_32F, 1, 0, ksize=3)
+    gy = cv2.Sobel(gray, cv2.CV_32F, 0, 1, ksize=3)
+    mag = np.sqrt(gx * gx + gy * gy)
+    ang = (np.arctan2(gy, gx) + np.pi) * (8.0 / (2.0 * np.pi))
+    ang_idx = np.clip(ang.astype(np.int32), 0, 7)
+    edge_bins: list[float] = []
+    for half in (slice(0, 48), slice(48, 96)):
+        sub_idx = ang_idx[half, :]
+        sub_mag = mag[half, :]
+        e_vec = np.bincount(sub_idx.reshape(-1), weights=sub_mag.reshape(-1), minlength=8).astype(np.float32)
+        en = float(np.linalg.norm(e_vec))
+        if en > 1e-8:
+            e_vec = e_vec / en
+        edge_bins.extend(e_vec.tolist())
+
+    combined = np.concatenate([0.75 * hist, 0.55 * np.asarray(edge_bins, dtype=np.float32)])
+    norm = float(np.linalg.norm(combined))
     if norm <= 1e-8 or not math.isfinite(norm):
         return None
-    return flat / norm
+    return combined / norm
 
 
 def appearance_cosine_similarity(desc_a: np.ndarray | None, desc_b: np.ndarray | None) -> float | None:
@@ -459,8 +479,10 @@ def _evaluate_tracklet_pair(
     iou_last = compute_iou(src.last_reliable_bbox, tgt.first_reliable_bbox)
     best_iou = max(iou_pred, iou_last)
 
-    spatial_dist_score = max(0.0, 1.0 - (dist_norm / 0.28))
-    motion_spatial_score = min(1.0, max(best_iou, spatial_dist_score) if dist_norm <= 0.28 else 0.0)
+    horiz_shift_norm = abs(tx - sx) / max(1.0, float(src.image_width))
+    spatial_gate = 0.36 if (horiz_shift_norm <= 0.08 and eff_gap_ms <= 2000.0) else 0.28
+    spatial_dist_score = max(0.0, 1.0 - (dist_norm / spatial_gate))
+    motion_spatial_score = min(1.0, max(best_iou, spatial_dist_score) if dist_norm <= spatial_gate else 0.0)
     evidence_scores["motion_and_spatial_continuity"] = round(motion_spatial_score, 4)
     available_ev.append("motion_and_spatial_continuity")
 
@@ -556,11 +578,19 @@ def _evaluate_tracklet_pair(
     else:
         total_score = 0.0
 
-    # Positive evidence count & single-factor anti-cheat guards
+    # Positive evidence count & single-factor / correlated-factor anti-cheat guards:
+    # Temporal compatibility and same-clip recording continuity reflect shared time metadata
+    # and must NOT count as two independent evidence factors without physical evidence.
     positive_factors = [
         k for k in available_ev
         if k not in {"confidence_quality"} and (evidence_scores[k] or 0.0) >= 0.50
     ]
+    independent_dims = set()
+    for fk in positive_factors:
+        if fk in {"temporal_compatibility", "recording_continuity"}:
+            independent_dims.add("temporal_and_continuity")
+        else:
+            independent_dims.add(fk)
     min_factors = int(config["min_evidence_factors"])
     auto_thresh = float(config["auto_accept_threshold"])
 
@@ -583,12 +613,12 @@ def _evaluate_tracklet_pair(
     elif (evidence_scores["geometry_and_viewpoint"] or 0.0) < 0.35:
         decision = "rejected"
         reason = "incompatible_geometry_or_horizontal_offset"
-    elif len(positive_factors) < min_factors or (not same_clip and "recording_continuity" in missing_ev):
+    elif len(independent_dims) < min_factors or (not same_clip and "recording_continuity" in missing_ev):
         decision = "insufficient_evidence"
         reason = (
             "unverified_cross_clip_recording_continuity"
             if (not same_clip and "recording_continuity" in missing_ev)
-            else f"only_{len(positive_factors)}_positive_factors_lt_{min_factors}"
+            else f"only_{len(independent_dims)}_independent_positive_dims_lt_{min_factors}"
         )
         review_req = True
     elif total_score >= auto_thresh:

@@ -114,11 +114,27 @@ def ensure_cli_survey_run(
     return run
 
 
-def register_source_folder(db: Session, survey_run_id: str, folder_path: str) -> SurveyRun:
+def register_source_folder(
+    db: Session,
+    survey_run_id: str,
+    folder_path: str,
+    *,
+    input_type: str | None = None,
+    image_processing_mode: str | None = None,
+    recursive_scan: bool | None = None,
+) -> SurveyRun:
     run = db.get(SurveyRun, survey_run_id)
     if run is None:
         raise ValueError(f"SurveyRun not found: {survey_run_id}")
     run.source_folder = str(Path(folder_path).expanduser().resolve())
+    if input_type is not None:
+        run.input_type = input_type
+        if input_type == "geotagged_images" and not (image_processing_mode or run.image_processing_mode):
+            run.image_processing_mode = "individual_pole_images"
+    if image_processing_mode is not None:
+        run.image_processing_mode = image_processing_mode
+    if recursive_scan is not None:
+        run.recursive_scan = bool(recursive_scan)
     db.commit()
     db.refresh(run)
     return run
@@ -312,6 +328,50 @@ def save_source_files_and_pairs(
 
     db.commit()
     return pair_map
+
+
+def save_source_files_from_image_scan(
+    db: Session,
+    survey_run_id: str,
+    scan_report: dict[str, Any],
+) -> list[SourceFile]:
+    """Replace and persist scanned image SourceFiles cleanly without video pairs."""
+    db.execute(delete(VideoSrtPairRecord).where(VideoSrtPairRecord.survey_run_id == survey_run_id))
+    db.execute(delete(SourceFile).where(SourceFile.survey_run_id == survey_run_id))
+    db.flush()
+
+    created: list[SourceFile] = []
+    for im in scan_report.get("images") or []:
+        compact_meta = {k: v for k, v in im.items() if k != "metadata"}
+        sf = SourceFile(
+            survey_run_id=survey_run_id,
+            file_type="image",
+            filename=str(im["filename"]),
+            file_path=str(im["file_path"]),
+            file_size_bytes=int(im.get("file_size_bytes") or 0),
+            recording_timestamp=im.get("capture_timestamp"),
+            validation_status="valid",
+            metadata_json=json.dumps(compact_meta, ensure_ascii=False),
+        )
+        db.add(sf)
+        created.append(sf)
+
+    for inv in scan_report.get("invalid_images") or []:
+        sf = SourceFile(
+            survey_run_id=survey_run_id,
+            file_type="image",
+            filename=str(inv["filename"]),
+            file_path=str(inv["file_path"]),
+            file_size_bytes=0,
+            recording_timestamp=None,
+            validation_status=str(inv.get("status") or "invalid"),
+            metadata_json=json.dumps(inv, ensure_ascii=False),
+        )
+        db.add(sf)
+        created.append(sf)
+
+    db.commit()
+    return created
 
 
 def save_recording_sessions(
@@ -567,6 +627,191 @@ def save_physical_asset_bundle(
     return pa
 
 
+def _table_column_allows_null(db: Session, table_name: str, col_name: str) -> bool:
+    """Inspect SQLite/SQL table nullability cleanly before optional video-style child inserts."""
+    try:
+        from sqlalchemy import text
+
+        rows = db.execute(text(f"PRAGMA table_info({table_name})")).fetchall()
+        for r in rows:
+            if str(r[1]) == col_name:
+                return int(r[3]) == 0
+    except Exception:
+        return True
+    return True
+
+
+def save_image_physical_asset(
+    db: Session,
+    *,
+    survey_run_id: str,
+    asset_code: str,
+    association_status: str,
+    predicted_class: str | None,
+    detection_confidence: float | None,
+    classification_confidence: float | None,
+    probabilities: dict[str, float],
+    cls_model_name: str,
+    cls_model_version: str,
+    det_model_version: str,
+    latitude: float | None,
+    longitude: float | None,
+    coordinate_source: str,
+    coordinate_status: str,
+    coordinate_quality_score: float,
+    canonical_image_path: str,
+    source_image_path: str,
+    source_image_filename: str,
+    capture_timestamp: str | None,
+    coordinate_provenance: dict[str, Any],
+    attr_results: list[Any],
+    review_required: bool,
+    review_reason: str | None,
+    cls_review_required: bool,
+    cls_review_reason: str | None,
+    contextual_mismatch: bool,
+    bbox: list[float],
+    verification_status: str,
+    commit: bool = True,
+) -> PhysicalAsset:
+    """Persist one geotagged-image-derived PhysicalAsset without creating fake video or track records."""
+    pole_material = next(
+        (
+            a.predicted_value
+            for a in attr_results
+            if a.attribute_name == "pole_material" and a.predicted_value is not None
+        ),
+        None,
+    )
+    pa = PhysicalAsset(
+        survey_run_id=survey_run_id,
+        session_id=None,
+        asset_code=asset_code,
+        supporting_track_ids_json=None,
+        association_status=association_status,
+        predicted_class=predicted_class,
+        detection_confidence=detection_confidence,
+        classification_confidence=classification_confidence,
+        latitude=latitude,
+        longitude=longitude,
+        coordinate_method=coordinate_source,
+        coordinate_status=coordinate_status,
+        coordinate_quality_score=coordinate_quality_score,
+        gps_dispersion_meters=None,
+        pole_material=pole_material,
+        top_view_image_path=None,
+        classification_image_path=canonical_image_path,
+        source_video=None,
+        source_srt=None,
+        source_frame_index=None,
+        global_frame_index=None,
+        recording_timestamp=capture_timestamp,
+        source_type="geotagged_images",
+        source_image_path=source_image_path,
+        source_image_filename=source_image_filename,
+        capture_timestamp=capture_timestamp,
+        coordinate_source=coordinate_source,
+        coordinate_provenance_json=json.dumps(coordinate_provenance, ensure_ascii=False),
+        review_required=review_required,
+        review_reason=review_reason,
+        detection_model_version=det_model_version,
+        classification_model_version=cls_model_version,
+    )
+    db.add(pa)
+    db.flush()
+
+    obs_ev = {
+        "source_type": "geotagged_images",
+        "source_image_path": source_image_path,
+        "source_image_filename": source_image_filename,
+        "capture_timestamp": capture_timestamp,
+        "candidate_verification": {"verification_status": verification_status},
+        "coordinate_provenance": coordinate_provenance,
+    }
+    if _table_column_allows_null(db, "selected_observations", "source_video"):
+        db.add(
+            SelectedObservation(
+                physical_asset_id=pa.id,
+                view_type="classification_view",
+                frame_index=None,
+                source_frame_index=None,
+                timestamp_ms=None,
+                playback_timestamp=capture_timestamp,
+                source_video=None,
+                bbox_json=json.dumps(bbox),
+                detection_confidence=detection_confidence,
+                suitability_score=1.0,
+                selection_method=str(coordinate_provenance.get("image_processing_mode") or "individual_pole_images"),
+                image_path=canonical_image_path,
+                evidence_json=json.dumps(obs_ev, ensure_ascii=False),
+                requires_review=review_required,
+                review_reason=review_reason,
+            )
+        )
+
+    if _table_column_allows_null(db, "geolocation_estimates", "source_video"):
+        db.add(
+            GeolocationEstimate(
+                physical_asset_id=pa.id,
+                latitude=latitude,
+                longitude=longitude,
+                coordinate_method=coordinate_source,
+                coordinate_status=coordinate_status,
+                selected_frame_index=None,
+                selected_telemetry_index=None,
+                source_video=None,
+                source_srt=None,
+                gps_neighbourhood_size=0,
+                gps_repeat_count=0,
+                gps_cluster_size=0,
+                gps_dispersion_meters=None,
+                top_view_suitability=None,
+                coordinate_quality_score=coordinate_quality_score,
+                review_required=review_required,
+                review_reason=review_reason,
+                diagnostics_json=json.dumps(coordinate_provenance, ensure_ascii=False),
+            )
+        )
+
+    db.add(
+        ClassificationResultRecord(
+            physical_asset_id=pa.id,
+            predicted_class=predicted_class,
+            confidence=classification_confidence,
+            probabilities_json=json.dumps(probabilities),
+            model_name=cls_model_name,
+            model_version=cls_model_version,
+            used_top_region=False,
+            observations_used=1,
+            contextual_mismatch=contextual_mismatch,
+            review_required=cls_review_required,
+            review_reason=cls_review_reason,
+        )
+    )
+
+    for attr in attr_results:
+        db.add(
+            AttributePredictionRecord(
+                physical_asset_id=pa.id,
+                attribute_name=attr.attribute_name,
+                predicted_value=attr.predicted_value,
+                confidence=attr.confidence,
+                model_name=attr.model_name,
+                model_version=attr.model_version,
+                availability_status=attr.availability_status,
+                supporting_observation=canonical_image_path,
+                details=attr.details,
+            )
+        )
+
+    if commit:
+        db.commit()
+        db.refresh(pa)
+    else:
+        db.flush()
+    return pa
+
+
 def save_export_artifact(
     db: Session,
     survey_run_id: str,
@@ -619,6 +864,8 @@ def record_manual_review(
     reviewed_top_view_frame: int | None = None,
     reviewed_classification_view_frame: int | None = None,
     reviewed_classification_image_path: str | None = None,
+    duplicate_of_asset_code: str | None = None,
+    false_positive_category: str | None = None,
     notes: str | None = None,
     processed_root: Path | None = None,
 ) -> ReviewRecord:
@@ -649,6 +896,10 @@ def record_manual_review(
     note_parts: list[str] = []
     if notes:
         note_parts.append(notes)
+    if duplicate_of_asset_code:
+        note_parts.append(f"Duplicate of: {duplicate_of_asset_code}")
+    if false_positive_category:
+        note_parts.append(f"False-positive category: {false_positive_category}")
     if reviewed_top_view_frame is not None:
         note_parts.append(f"Manual top-view frame override: {reviewed_top_view_frame}")
     if reviewed_classification_view_frame is not None:
@@ -727,7 +978,7 @@ def record_manual_review(
     )
     db.add(rev)
 
-    if decision in {"approved", "corrected"}:
+    if decision in {"approved", "corrected", "confirm_pole"}:
         if reviewed_class is not None:
             asset.predicted_class = reviewed_class
         if reviewed_latitude is not None and reviewed_longitude is not None:
@@ -747,15 +998,17 @@ def record_manual_review(
         if decision == "approved":
             asset.review_required = False
             asset.review_reason = None
-            if asset.association_status in {"potential_duplicate", "uncertain_identity", "requires_review"}:
+            if asset.association_status in {"potential_duplicate", "uncertain_identity", "requires_review", "suspected_false_positive"}:
                 asset.association_status = "confident"
         else:
-            # Preserve unrelated review flags when only one dimension was corrected!
+            # Preserve unrelated review flags when only one dimension was corrected/confirmed!
             remaining_reasons: list[str] = []
             if reviewed_latitude is None and asset.coordinate_status in {"unavailable", "requires_review"}:
                 remaining_reasons.append(f"Coordinate status remains '{asset.coordinate_status}'; verify location separately.")
-            if asset.association_status in {"potential_duplicate", "uncertain_identity", "requires_review"}:
+            if decision != "confirm_pole" and asset.association_status in {"potential_duplicate", "uncertain_identity", "requires_review"}:
                 remaining_reasons.append(f"Identity status remains '{asset.association_status}'; confirm duplicate/split resolution.")
+            elif decision == "confirm_pole" and asset.association_status in {"suspected_false_positive", "requires_pole_verification", "insufficient_observation_evidence"}:
+                asset.association_status = "confident"
             if remaining_reasons:
                 asset.review_required = True
                 asset.review_reason = "; ".join(remaining_reasons)
@@ -766,12 +1019,24 @@ def record_manual_review(
         asset.association_status = "potential_duplicate"
         asset.review_required = True
         asset.review_reason = combined_notes or "Flagged as potential duplicate asset during manual review."
+    elif decision == "confirm_duplicate":
+        asset.association_status = "superseded_duplicate"
+        asset.review_required = True
+        asset.review_reason = combined_notes or f"Confirmed duplicate superseded by {duplicate_of_asset_code or 'canonical pole'}."
+    elif decision == "mark_distinct_poles":
+        asset.association_status = "distinct_physical_pole"
+        rem = []
+        if asset.coordinate_status in {"unavailable", "requires_review"}:
+            rem.append(f"Coordinate status remains '{asset.coordinate_status}'; verify location separately.")
+        asset.review_required = bool(rem)
+        asset.review_reason = "; ".join(rem) if rem else None
     elif decision == "unresolved":
         asset.review_required = True
         asset.review_reason = combined_notes or "Marked unresolved during manual review."
-    elif decision == "rejected":
+    elif decision in {"rejected", "reject_non_pole"}:
+        asset.association_status = "rejected_non_pole" if decision == "reject_non_pole" else asset.association_status
         asset.review_required = True
-        asset.review_reason = combined_notes or "Rejected during manual review."
+        asset.review_reason = combined_notes or "Rejected as non-pole during manual review."
 
     db.commit()
     db.refresh(rev)
@@ -825,6 +1090,27 @@ def build_asset_export_rows(db: Session, survey_run_id: str) -> list[dict[str, A
         }
 
         top_obs = next((o for o in a.selected_observations if o.view_type == "top_view"), None)
+        cls_obs = next(
+            (o for o in a.selected_observations if o.view_type in {"classification_view", "full_view"}),
+            None,
+        )
+        cls_ev_verif_status: str | None = None
+        if getattr(a, "source_type", "video_srt") == "geotagged_images" and a.coordinate_provenance_json:
+            try:
+                cp = json.loads(a.coordinate_provenance_json)
+                if isinstance(cp, dict) and cp.get("duplicate_status") == "possible_duplicate":
+                    cls_ev_verif_status = "requires_pole_verification"
+            except Exception:
+                pass
+        if cls_obs and cls_obs.evidence_json:
+            try:
+                ev_obj = json.loads(cls_obs.evidence_json)
+                if isinstance(ev_obj, dict):
+                    cv_blk = ev_obj.get("candidate_verification")
+                    if isinstance(cv_blk, dict) and cv_blk.get("verification_status"):
+                        cls_ev_verif_status = str(cv_blk["verification_status"])
+            except Exception:
+                cls_ev_verif_status = None
         valid_top = bool(a.top_view_image_path)
         if valid_top and a.top_view_image_path and a.classification_image_path:
             try:
@@ -894,12 +1180,34 @@ def build_asset_export_rows(db: Session, survey_run_id: str) -> list[dict[str, A
                 ),
                 "class_manually_verified": class_verified,
                 "material_manually_verified": mat_verified,
-                "source_video": Path(a.source_video).name if a.source_video else None,
+                "source_type": getattr(a, "source_type", "video_srt"),
+                "source_image_path": getattr(a, "source_image_path", None),
+                "source_image_filename": getattr(a, "source_image_filename", None),
+                "capture_timestamp": getattr(a, "capture_timestamp", None),
+                "coordinate_source": getattr(a, "coordinate_source", None),
+                "source_video": (
+                    getattr(a, "source_image_filename", None)
+                    if getattr(a, "source_type", "video_srt") == "geotagged_images"
+                    else (Path(a.source_video).name if a.source_video else None)
+                ),
                 "source_srt": Path(a.source_srt).name if a.source_srt else None,
                 "source_frame_index": a.source_frame_index,
                 "global_frame_index": a.global_frame_index,
-                "recording_timestamp": a.recording_timestamp,
+                "recording_timestamp": getattr(a, "capture_timestamp", None) or a.recording_timestamp,
                 "association_status": a.association_status,
+                "candidate_verification_status": (
+                    "manually_rejected_non_pole"
+                    if (latest_rev and latest_rev.decision in {"rejected", "reject_non_pole"}) or a.association_status == "rejected_non_pole"
+                    else (
+                        "manually_confirmed_pole"
+                        if (latest_rev and latest_rev.decision in {"approved", "confirm_pole"})
+                        else (
+                            "suspected_false_positive"
+                            if a.association_status == "suspected_false_positive"
+                            else cls_ev_verif_status
+                        )
+                    )
+                ),
                 "review_required": a.review_required,
                 "review_reason": a.review_reason,
                 "detection_model_version": a.detection_model_version,
@@ -950,6 +1258,7 @@ def regenerate_exports_from_db(
     outputs_root: Path | None = None,
     processed_root: Path | None = None,
     export_policy: str = "draft_include_proposed",
+    include_suspected_false_positives: bool = False,
 ) -> dict[str, Any]:
     """Regenerate legacy exports plus Phase 8/9 unified category Excels, images, GIS, and ZIP packages from current DB."""
     from backend.app.core.config import settings
@@ -1002,6 +1311,26 @@ def regenerate_exports_from_db(
                         "status": "processed",
                     }
                 )
+    elif getattr(run, "input_type", "video_srt") == "geotagged_images":
+        img_rep_path = proc_dir / "reports" / "image_input_validation_report.json"
+        if img_rep_path.is_file():
+            img_rep = json.loads(img_rep_path.read_text(encoding="utf-8"))
+            for im in img_rep.get("images") or []:
+                source_rows.append(
+                    {
+                        "session_id": "geotagged_images",
+                        "pair_id": im.get("image_index"),
+                        "filename": im.get("filename"),
+                        "video_path": im.get("file_path"),
+                        "srt_path": im.get("coordinate_source"),
+                        "recording_timestamp": im.get("capture_timestamp"),
+                        "duration_seconds": None,
+                        "frame_count": 1,
+                        "r_frame_rate": None,
+                        "resolution": f"{im.get('width')}x{im.get('height')}" if im.get("width") else None,
+                        "status": im.get("validation_status") or "valid",
+                    }
+                )
 
     quality_issues: list[dict[str, Any]] = []
     stages_summary: list[dict[str, Any]] = []
@@ -1050,6 +1379,7 @@ def regenerate_exports_from_db(
         source_rows=source_rows,
         quality_issues=quality_issues,
         export_policy=export_policy,
+        include_suspected_false_positives=include_suspected_false_positives,
     )
     vr = final_pkg["validation_report"]
 

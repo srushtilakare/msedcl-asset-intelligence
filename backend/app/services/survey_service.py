@@ -252,9 +252,16 @@ def create_survey_run(
 
     get_workspace(db, workspace_id)
 
+    eff_mode = data.image_processing_mode
+    if data.input_type == "geotagged_images" and not eff_mode:
+        eff_mode = "individual_pole_images"
+
     survey_run = SurveyRun(
         workspace_id=workspace_id,
         name=data.name,
+        input_type=data.input_type,
+        image_processing_mode=eff_mode,
+        recursive_scan=bool(data.recursive_scan),
         status="created",
     )
 

@@ -1,0 +1,12 @@
+{
+  "survey_id": "9f1af9e3-7467-4412-a91e-d991f2ec2e1f",
+  "output_root": "C:\\Users\\srush\\OneDrive\\Desktop\\msedcl-asset-intelligence\\experiments\\hard_negative_mining",
+  "manifest_csv": "C:\\Users\\srush\\OneDrive\\Desktop\\msedcl-asset-intelligence\\experiments\\hard_negative_mining\\manifests\\hard_negative_mining_manifest.csv",
+  "counts": {
+    "candidate_negatives": 9,
+    "confirmed_negatives": 0,
+    "confirmed_positives": 0,
+    "frames_preserved": 9
+  },
+  "safety_note": "Unreviewed suspected false positives stay strictly in candidate_negatives/. Only manually confirmed non-pole detections enter confirmed_negatives/."
+}

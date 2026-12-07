@@ -52,6 +52,8 @@ class PoleDetectionRecord:
     tile_bounds: list[int] | None = None
     truncated_at_tile_edge: bool = False
     raw_candidate_count: int = 1
+    acceptance_status: str = "accepted"
+    threshold_applied: float | None = None
 
     def to_dict(self) -> dict:
         return asdict(self)
@@ -86,6 +88,85 @@ def diagnose_and_clip_bbox(
         return None, "below_min_size"
 
     return [round(cx1, 2), round(cy1, 2), round(cx2, 2), round(cy2, 2)], None
+
+
+def resolve_supported_pole_classes(adapter_spec: Any | None = None) -> set[str]:
+    """Return normalized supported detector class names from adapter spec."""
+    if adapter_spec is not None:
+        supp = getattr(adapter_spec, "supported_classes", None)
+        if supp:
+            cleaned = {str(v).strip().lower() for v in supp if str(v).strip()}
+            if cleaned:
+                return cleaned
+        cmap = getattr(adapter_spec, "class_mapping", None)
+        if isinstance(cmap, dict) and cmap:
+            cleaned = {str(v).strip().lower() for v in cmap.values() if str(v).strip()}
+            if cleaned:
+                return cleaned
+    return {"electrical_pole"}
+
+
+def is_supported_pole_class(
+    class_id: int | None,
+    class_name: str | None,
+    adapter_spec: Any | None = None,
+) -> bool:
+    """Validate detector class ID and label against configured electrical pole mapping."""
+    allowed_names = resolve_supported_pole_classes(adapter_spec)
+    cname = str(class_name or "").strip().lower()
+    if adapter_spec is not None:
+        cmap = getattr(adapter_spec, "class_mapping", None)
+        if isinstance(cmap, dict) and cmap and class_id is not None:
+            try:
+                cid = int(class_id)
+            except (TypeError, ValueError):
+                return False
+            if cid not in {int(k) for k in cmap.keys()}:
+                return False
+    return bool(cname and cname in allowed_names)
+
+
+def validate_raw_detection_candidate(
+    det: RawDetection,
+    *,
+    min_confidence: float,
+    adapter_spec: Any | None = None,
+    orig_width: int,
+    orig_height: int,
+    scale_x: float = 1.0,
+    scale_y: float = 1.0,
+) -> tuple[list[float] | None, str | None]:
+    """Defensively validate confidence, detector class mapping, and bounding box bounds."""
+    try:
+        conf_val = float(det.confidence)
+    except (TypeError, ValueError):
+        return None, "invalid_detection"
+    if not math.isfinite(conf_val) or conf_val < 0.0 or conf_val > 1.0:
+        return None, "non_finite_confidence" if not math.isfinite(conf_val) else "invalid_detection"
+
+    if not is_supported_pole_class(getattr(det, "class_id", None), getattr(det, "class_name", None), adapter_spec):
+        return None, "unsupported_detection_class"
+
+    if conf_val < float(min_confidence):
+        return None, "below_confidence_threshold"
+
+    bbox = getattr(det, "bounding_box", None)
+    if bbox is None or len(bbox) != 4:
+        return None, "invalid_bbox_length"
+    try:
+        bx = [float(v) for v in bbox]
+    except (TypeError, ValueError):
+        return None, "non_finite_coords"
+    if not all(math.isfinite(v) for v in bx):
+        return None, "non_finite_coords"
+
+    scaled_box = [
+        bx[0] * float(scale_x),
+        bx[1] * float(scale_y),
+        bx[2] * float(scale_x),
+        bx[3] * float(scale_y),
+    ]
+    return diagnose_and_clip_bbox(scaled_box, orig_width, orig_height)
 
 
 def validate_and_clip_bbox(
@@ -299,14 +380,37 @@ class PoleDetectorEngine:
         crop_padding: float = 0.05,
         max_det: int | None = None,
         batch_size: int | None = None,
+        *,
+        acceptance_threshold: float | None = None,
+        candidate_collection_threshold: float | None = None,
+        support_threshold: float | None = None,
+        filtering_mode: str | None = None,
     ) -> None:
         self.adapter = adapter
         self._is_rtdetr = (getattr(adapter.spec, "architecture", "") or "").strip().lower() == "rtdetr"
-        self.conf_threshold = (
-            conf_threshold
-            if conf_threshold is not None
-            else settings.detection_confidence_threshold
+        eff_accept = (
+            float(acceptance_threshold)
+            if acceptance_threshold is not None
+            else (float(conf_threshold) if conf_threshold is not None else float(settings.detection_confidence_threshold))
         )
+        self.acceptance_conf_threshold = eff_accept
+        self.filtering_mode = (filtering_mode or "strict_inference").strip().lower()
+        if (
+            self.filtering_mode == "two_stage_collect"
+            and candidate_collection_threshold is not None
+            and float(candidate_collection_threshold) < eff_accept
+        ):
+            self.inference_conf_threshold = float(candidate_collection_threshold)
+            self.support_conf_threshold = (
+                float(support_threshold) if support_threshold is not None else float(candidate_collection_threshold)
+            )
+            if self.support_conf_threshold > eff_accept:
+                self.support_conf_threshold = eff_accept
+        else:
+            self.filtering_mode = "strict_inference"
+            self.inference_conf_threshold = eff_accept
+            self.support_conf_threshold = eff_accept
+        self.conf_threshold = self.acceptance_conf_threshold
         self.iou_threshold = (
             iou_threshold
             if iou_threshold is not None
@@ -359,7 +463,7 @@ class PoleDetectorEngine:
 
     def _call_adapter_detect(self, image_bgr: np.ndarray) -> list[RawDetection]:
         kwargs: dict[str, Any] = {
-            "conf_threshold": self.conf_threshold,
+            "conf_threshold": self.inference_conf_threshold,
         }
         if not self._is_rtdetr:
             kwargs["iou_threshold"] = self.iou_threshold
@@ -463,31 +567,64 @@ class PoleDetectorEngine:
 
         t_post0 = time.perf_counter()
         rejected: list[dict[str, Any]] = []
-        filtered: list[RawDetection] = []
+        valid_pairs: list[tuple[RawDetection, list[float]]] = []
+        min_keep_conf = (
+            self.support_conf_threshold
+            if self.filtering_mode == "two_stage_collect"
+            else self.acceptance_conf_threshold
+        )
         for d in raw:
-            if not math.isfinite(float(d.confidence)):
-                rejected.append({"reason": "non_finite_confidence", "bounding_box": list(d.bounding_box)})
-                continue
-            if d.confidence < self.conf_threshold:
+            clipped_orig, reject_reason = validate_raw_detection_candidate(
+                d,
+                min_confidence=min_keep_conf,
+                adapter_spec=getattr(self.adapter, "spec", None),
+                orig_width=orig_w,
+                orig_height=orig_h,
+                scale_x=eff_scale_x,
+                scale_y=eff_scale_y,
+            )
+            if clipped_orig is None:
+                try:
+                    raw_c = round(float(d.confidence), 5) if math.isfinite(float(d.confidence)) else None
+                except (TypeError, ValueError):
+                    raw_c = None
                 rejected.append(
                     {
-                        "reason": "below_confidence_threshold",
-                        "confidence": round(float(d.confidence), 5),
-                        "bounding_box": list(d.bounding_box),
+                        "reason": reject_reason or "invalid_detection",
+                        "confidence": raw_c,
+                        "detected_class": getattr(d, "class_name", None),
+                        "class_id": getattr(d, "class_id", None),
+                        "bounding_box": list(d.bounding_box) if getattr(d, "bounding_box", None) is not None else [],
+                        "source": inference_pass,
                     }
                 )
                 continue
-            filtered.append(d)
+            valid_pairs.append((d, clipped_orig))
 
         # Preserve overlapping/nearby RT-DETR predictions; only apply YOLO IoU NMS on non-RT-DETR full-frame detectors
-        if not self._is_rtdetr and detection_method.endswith("_full_frame"):
-            before_nms = len(filtered)
-            filtered = apply_nms(filtered, self.iou_threshold)
-            if len(filtered) < before_nms:
+        if not self._is_rtdetr and detection_method.endswith("_full_frame") and len(valid_pairs) > 1:
+            raw_for_nms = [
+                RawDetection(
+                    bounding_box=box,
+                    confidence=det.confidence,
+                    class_id=det.class_id,
+                    class_name=det.class_name,
+                )
+                for det, box in valid_pairs
+            ]
+            kept_nms = apply_nms(raw_for_nms, self.iou_threshold)
+            kept_set = {(tuple(k.bounding_box), round(float(k.confidence), 6)) for k in kept_nms}
+            before_nms = len(valid_pairs)
+            valid_pairs = [
+                (det, box)
+                for det, box in valid_pairs
+                if (tuple(box), round(float(det.confidence), 6)) in kept_set
+            ]
+            if len(valid_pairs) < before_nms:
                 rejected.append(
                     {
                         "reason": "suppressed_by_yolo_nms",
-                        "suppressed_count": before_nms - len(filtered),
+                        "suppressed_count": before_nms - len(valid_pairs),
                     }
                 )
         postprocess_s += max(0.0, time.perf_counter() - t_post0)
@@ -504,42 +641,16 @@ class PoleDetectorEngine:
             else f"{img_w}x{img_h}"
         )
         infer_dur_ms = round((preprocess_s + inference_s + postprocess_s) * 1000.0, 3)
-        low_conf_cutoff = max(self.conf_threshold + 0.10, 0.35)
+        low_conf_cutoff = max(self.acceptance_conf_threshold, 0.35)
         src_video_name = Path(source_video).name if source_video else None
         master_ts = master_playback_timestamp or playback_timestamp
 
-        valid_boxes_for_ev: list[tuple[RawDetection, list[float]]] = []
-        for det in filtered:
-            t_cg0 = time.perf_counter()
-            if len(det.bounding_box) != 4:
-                rejected.append({"reason": "invalid_bbox_length", "bounding_box": list(det.bounding_box)})
-                crop_gen_s += max(0.0, time.perf_counter() - t_cg0)
-                continue
-            if not all(math.isfinite(float(v)) for v in det.bounding_box):
-                rejected.append({"reason": "non_finite_coords", "bounding_box": list(det.bounding_box)})
-                crop_gen_s += max(0.0, time.perf_counter() - t_cg0)
-                continue
-            scaled_box = [
-                float(det.bounding_box[0]) * eff_scale_x,
-                float(det.bounding_box[1]) * eff_scale_y,
-                float(det.bounding_box[2]) * eff_scale_x,
-                float(det.bounding_box[3]) * eff_scale_y,
-            ]
-            clipped_orig, reject_reason = diagnose_and_clip_bbox(scaled_box, orig_w, orig_h)
-            if clipped_orig is None:
-                rejected.append(
-                    {
-                        "reason": reject_reason or "invalid_bbox",
-                        "bounding_box": scaled_box,
-                        "confidence": round(float(det.confidence), 5),
-                    }
-                )
-                crop_gen_s += max(0.0, time.perf_counter() - t_cg0)
-                continue
-            valid_boxes_for_ev.append((det, clipped_orig))
-            crop_gen_s += max(0.0, time.perf_counter() - t_cg0)
+        valid_boxes_for_ev = list(valid_pairs)
 
-        if valid_boxes_for_ev and evidence_dir is not None:
+        accepted_for_ev = [
+            pair for pair in valid_boxes_for_ev if float(pair[0].confidence) >= self.acceptance_conf_threshold
+        ]
+        if accepted_for_ev and evidence_dir is not None:
             t_ev0 = time.perf_counter()
             self._ensure_dir(evidence_dir)
             ev_path = evidence_dir / f"frame_{global_frame_index:07d}.jpg"
@@ -550,24 +661,30 @@ class PoleDetectorEngine:
 
         for idx, (det, clipped_orig) in enumerate(valid_boxes_for_ev, start=1):
             t_cg0 = time.perf_counter()
-            # Always generate crops from the original-resolution frame (never resized inference input)
-            crop_bgr = crop_pole_region(crop_source, clipped_orig, pad_ratio=self.crop_padding)
-            if crop_bgr is None or crop_bgr.size == 0:
-                rejected.append(
-                    {
-                        "reason": "empty_crop",
-                        "bounding_box": clipped_orig,
-                        "confidence": round(float(det.confidence), 5),
-                    }
-                )
-                crop_gen_s += max(0.0, time.perf_counter() - t_cg0)
-                continue
-            sharpness = compute_laplacian_sharpness(crop_bgr)
+            conf_val = round(float(det.confidence), 5)
+            is_accepted = conf_val >= self.acceptance_conf_threshold
+            # Never crop or create heavy visual assets for unaccepted support-only candidates
+            if is_accepted:
+                crop_bgr = crop_pole_region(crop_source, clipped_orig, pad_ratio=self.crop_padding)
+                if crop_bgr is None or crop_bgr.size == 0:
+                    rejected.append(
+                        {
+                            "reason": "empty_crop",
+                            "bounding_box": clipped_orig,
+                            "confidence": conf_val,
+                        }
+                    )
+                    crop_gen_s += max(0.0, time.perf_counter() - t_cg0)
+                    continue
+                sharpness = compute_laplacian_sharpness(crop_bgr)
+            else:
+                crop_bgr = None
+                sharpness = None
             crop_gen_s += max(0.0, time.perf_counter() - t_cg0)
 
             det_id = f"det_{global_frame_index:07d}_{idx:02d}"
             crop_path_str: str | None = None
-            if crops_dir is not None:
+            if is_accepted and crop_bgr is not None and crops_dir is not None:
                 t_cs0 = time.perf_counter()
                 self._ensure_dir(crops_dir)
                 c_path = crops_dir / f"{det_id}.jpg"
@@ -575,11 +692,10 @@ class PoleDetectorEngine:
                     crop_path_str = str(c_path)
                 crop_save_s += max(0.0, time.perf_counter() - t_cs0)
 
-            conf_val = round(float(det.confidence), 5)
             cand_quality = (
-                "low_confidence_candidate"
-                if conf_val < low_conf_cutoff
-                else "standard_candidate"
+                "low_confidence_support_candidate"
+                if not is_accepted
+                else ("low_confidence_candidate" if conf_val < low_conf_cutoff else "standard_candidate")
             )
 
             records.append(
@@ -598,7 +714,7 @@ class PoleDetectorEngine:
                     image_height=orig_h,
                     sharpness_score=round(sharpness, 3) if sharpness is not None else None,
                     crop_path=crop_path_str,
-                    evidence_frame_path=evidence_path_str,
+                    evidence_frame_path=evidence_path_str if is_accepted else None,
                     source_video_filename=src_video_name,
                     source_playback_timestamp=source_playback_timestamp,
                     master_playback_timestamp=master_ts,
@@ -610,6 +726,8 @@ class PoleDetectorEngine:
                     inference_pass=inference_pass,
                     recovery_trigger_reason=recovery_trigger_reason,
                     recovery_window_id=recovery_window_id,
+                    acceptance_status="accepted" if is_accepted else "support_candidate",
+                    threshold_applied=self.acceptance_conf_threshold,
                 )
             )
 
@@ -636,9 +754,19 @@ class PoleDetectorEngine:
         """
         orig_h, orig_w = original_image_bgr.shape[:2]
         arch = (getattr(self.adapter.spec, "architecture", "") or "detector").strip().lower()
-        eff_conf = self.conf_threshold if conf_threshold is None else float(conf_threshold)
+        eff_accept = self.acceptance_conf_threshold if conf_threshold is None else float(conf_threshold)
+        eff_infer_conf = (
+            min(self.inference_conf_threshold, eff_accept)
+            if self.filtering_mode == "two_stage_collect"
+            else eff_accept
+        )
+        eff_min_keep = (
+            min(self.support_conf_threshold, eff_accept)
+            if self.filtering_mode == "two_stage_collect"
+            else eff_accept
+        )
 
-        kwargs: dict[str, Any] = {"conf_threshold": eff_conf}
+        kwargs: dict[str, Any] = {"conf_threshold": eff_infer_conf}
         if not self._is_rtdetr:
             kwargs["iou_threshold"] = self.iou_threshold
         if self._supports_imgsz:
@@ -666,15 +794,22 @@ class PoleDetectorEngine:
 
         # Ultralytics and compliant adapters return xyxy directly in original_image_bgr coords -> scale = 1.0
         for det in raw:
-            if not math.isfinite(float(det.confidence)):
-                rejected.append({"reason": "non_finite_confidence", "source": "high_res"})
-                continue
-            if float(det.confidence) < eff_conf:
-                rejected.append({"reason": "below_confidence_threshold", "source": "high_res"})
-                continue
-            clipped, reason = diagnose_and_clip_bbox(det.bounding_box, orig_w, orig_h)
+            clipped, reason = validate_raw_detection_candidate(
+                det,
+                min_confidence=eff_min_keep,
+                adapter_spec=getattr(self.adapter, "spec", None),
+                orig_width=orig_w,
+                orig_height=orig_h,
+            )
             if clipped is None:
-                rejected.append({"reason": reason or "invalid_bbox", "source": "high_res"})
+                rejected.append(
+                    {
+                        "reason": reason or "invalid_detection",
+                        "source": "high_res",
+                        "confidence": round(float(det.confidence), 5) if isinstance(det.confidence, (int, float)) and math.isfinite(float(det.confidence)) else None,
+                        "detected_class": getattr(det, "class_name", None),
+                    }
+                )
                 continue
             candidates.append(
                 {
@@ -682,6 +817,7 @@ class PoleDetectorEngine:
                     "confidence": float(det.confidence),
                     "class_name": det.class_name,
                     "class_id": int(det.class_id),
+                    "acceptance_status": "accepted" if float(det.confidence) >= eff_accept else "support_candidate",
                     "source_pass_type": "high_res_full_frame",
                     "detection_method": f"{arch}_high_res_full_frame",
                     "effective_inference_resolution": eff_res_str,
@@ -725,7 +861,17 @@ class PoleDetectorEngine:
 
         orig_h, orig_w = original_image_bgr.shape[:2]
         arch = (getattr(self.adapter.spec, "architecture", "") or "detector").strip().lower()
-        eff_conf = self.conf_threshold if tile_conf_threshold is None else float(tile_conf_threshold)
+        eff_accept = self.acceptance_conf_threshold if tile_conf_threshold is None else float(tile_conf_threshold)
+        eff_infer_conf = (
+            min(self.inference_conf_threshold, eff_accept)
+            if self.filtering_mode == "two_stage_collect"
+            else eff_accept
+        )
+        eff_min_keep = (
+            min(self.support_conf_threshold, eff_accept)
+            if self.filtering_mode == "two_stage_collect"
+            else eff_accept
+        )
 
         full_grid = generate_tile_grid(
             frame_width=orig_w,
@@ -763,7 +909,7 @@ class PoleDetectorEngine:
             if tile_view.size == 0:
                 continue
 
-            kwargs: dict[str, Any] = {"conf_threshold": eff_conf}
+            kwargs: dict[str, Any] = {"conf_threshold": eff_infer_conf}
             if not self._is_rtdetr:
                 kwargs["iou_threshold"] = self.iou_threshold
             if self._supports_imgsz:
@@ -794,11 +940,19 @@ class PoleDetectorEngine:
             call_id = f"{call_prefix}_{tile['tile_id']}"
 
             for det in raw_tile:
-                if not math.isfinite(float(det.confidence)):
-                    rejected.append({"reason": "non_finite_confidence", "source": "tiled", "tile_id": tile["tile_id"]})
+                try:
+                    c_f = float(det.confidence)
+                except (TypeError, ValueError):
+                    rejected.append({"reason": "invalid_detection", "source": "tiled", "tile_id": tile["tile_id"]})
                     continue
-                if float(det.confidence) < eff_conf:
-                    rejected.append({"reason": "below_confidence_threshold", "source": "tiled", "tile_id": tile["tile_id"]})
+                if not math.isfinite(c_f) or c_f < 0.0 or c_f > 1.0:
+                    rejected.append({"reason": "non_finite_confidence" if not math.isfinite(c_f) else "invalid_detection", "source": "tiled", "tile_id": tile["tile_id"]})
+                    continue
+                if not is_supported_pole_class(getattr(det, "class_id", None), getattr(det, "class_name", None), getattr(self.adapter, "spec", None)):
+                    rejected.append({"reason": "unsupported_detection_class", "source": "tiled", "tile_id": tile["tile_id"], "detected_class": getattr(det, "class_name", None)})
+                    continue
+                if c_f < eff_min_keep:
+                    rejected.append({"reason": "below_confidence_threshold", "source": "tiled", "tile_id": tile["tile_id"], "confidence": round(c_f, 5)})
                     continue
 
                 mapped = map_tile_box_to_original_frame(
@@ -820,9 +974,10 @@ class PoleDetectorEngine:
                 candidates.append(
                     {
                         "bounding_box": mapped["bounding_box"],
-                        "confidence": float(det.confidence),
+                        "confidence": c_f,
                         "class_name": det.class_name,
                         "class_id": int(det.class_id),
+                        "acceptance_status": "accepted" if c_f >= eff_accept else "support_candidate",
                         "source_pass_type": "tiled",
                         "detection_method": f"{arch}_sahi_tiled",
                         "effective_inference_resolution": eff_res_str,
@@ -873,7 +1028,12 @@ class PoleDetectorEngine:
         orig_h, orig_w = original_image_bgr.shape[:2]
         src_video_name = Path(source_video).name if source_video else None
         master_ts = master_playback_timestamp or playback_timestamp
-        low_conf_cutoff = max(self.conf_threshold + 0.10, 0.35)
+        low_conf_cutoff = max(self.acceptance_conf_threshold, 0.35)
+        min_keep_conf = (
+            self.support_conf_threshold
+            if self.filtering_mode == "two_stage_collect"
+            else self.acceptance_conf_threshold
+        )
 
         if crops_dir is not None and crops_dir.is_dir():
             for stale in crops_dir.glob(f"det_{global_frame_index:07d}_*.jpg"):
@@ -883,13 +1043,34 @@ class PoleDetectorEngine:
                     pass
 
         valid_entries: list[tuple[dict[str, Any], list[float]]] = []
+        mat_rejected: list[dict[str, Any]] = []
         for cand in consolidated_candidates:
-            clipped, _ = diagnose_and_clip_bbox(cand["bounding_box"], orig_w, orig_h)
-            if clipped is not None:
-                valid_entries.append((cand, clipped))
+            c_raw = cand.get("confidence", cand.get("detection_confidence", 0.0))
+            try:
+                c_val = float(c_raw)
+            except (TypeError, ValueError):
+                mat_rejected.append({"reason": "invalid_detection", "source": "reconciled"})
+                continue
+            if not math.isfinite(c_val) or c_val < 0.0 or c_val > 1.0:
+                mat_rejected.append({"reason": "non_finite_confidence" if not math.isfinite(c_val) else "invalid_detection", "source": "reconciled"})
+                continue
+            cname = str(cand.get("class_name", cand.get("detected_class", "electrical_pole")))
+            cid = cand.get("class_id")
+            if not is_supported_pole_class(cid, cname, getattr(self.adapter, "spec", None)):
+                mat_rejected.append({"reason": "unsupported_detection_class", "source": "reconciled", "detected_class": cname})
+                continue
+            if c_val < min_keep_conf:
+                mat_rejected.append({"reason": "below_confidence_threshold", "source": "reconciled", "confidence": round(c_val, 5)})
+                continue
+            clipped, reason = diagnose_and_clip_bbox(cand["bounding_box"], orig_w, orig_h)
+            if clipped is None:
+                mat_rejected.append({"reason": reason or "invalid_bbox", "source": "reconciled"})
+                continue
+            valid_entries.append((cand, clipped))
+        self.last_rejected_candidates = mat_rejected
 
         evidence_path_str: str | None = None
-        if valid_entries and evidence_dir is not None:
+        if any(float(c.get("confidence", c.get("detection_confidence", 0.0))) >= self.acceptance_conf_threshold for c, _ in valid_entries) and evidence_dir is not None:
             self._ensure_dir(evidence_dir)
             ev_path = evidence_dir / f"frame_{global_frame_index:07d}.jpg"
             if not ev_path.exists():
@@ -898,22 +1079,29 @@ class PoleDetectorEngine:
 
         records: list[PoleDetectionRecord] = []
         for idx, (cand, clipped_orig) in enumerate(valid_entries, start=1):
-            crop_bgr = crop_pole_region(original_image_bgr, clipped_orig, pad_ratio=self.crop_padding)
-            if crop_bgr is None or crop_bgr.size == 0:
-                continue
-            sharpness = compute_laplacian_sharpness(crop_bgr)
+            conf_val = round(float(cand.get("confidence", cand.get("detection_confidence", 0.0))), 5)
+            is_accepted = conf_val >= self.acceptance_conf_threshold
+            if is_accepted:
+                crop_bgr = crop_pole_region(original_image_bgr, clipped_orig, pad_ratio=self.crop_padding)
+                if crop_bgr is None or crop_bgr.size == 0:
+                    continue
+                sharpness = compute_laplacian_sharpness(crop_bgr)
+            else:
+                crop_bgr = None
+                sharpness = None
 
             det_id = f"det_{global_frame_index:07d}_{idx:02d}"
             crop_path_str: str | None = None
-            if crops_dir is not None:
+            if is_accepted and crop_bgr is not None and crops_dir is not None:
                 self._ensure_dir(crops_dir)
                 c_path = crops_dir / f"{det_id}.jpg"
                 if cv2.imwrite(str(c_path), crop_bgr, [int(cv2.IMWRITE_JPEG_QUALITY), 95]) and c_path.stat().st_size > 0:
                     crop_path_str = str(c_path)
 
-            conf_val = round(float(cand.get("confidence", cand.get("detection_confidence", 0.0))), 5)
             rec_status = cand.get("reconciliation_status")
-            if rec_status == "ambiguous_candidate":
+            if not is_accepted:
+                cand_quality = "low_confidence_support_candidate"
+            elif rec_status == "ambiguous_candidate":
                 cand_quality = "ambiguous_reconciliation"
             elif conf_val < low_conf_cutoff:
                 cand_quality = "low_confidence_candidate"
@@ -934,9 +1122,9 @@ class PoleDetectorEngine:
                     source_clip_index=source_clip_index,
                     image_width=orig_w,
                     image_height=orig_h,
-                    sharpness_score=round(sharpness, 3),
+                    sharpness_score=round(sharpness, 3) if sharpness is not None else None,
                     crop_path=crop_path_str,
-                    evidence_frame_path=evidence_path_str,
+                    evidence_frame_path=evidence_path_str if is_accepted else None,
                     source_video_filename=src_video_name,
                     source_playback_timestamp=source_playback_timestamp,
                     master_playback_timestamp=master_ts,
@@ -954,6 +1142,8 @@ class PoleDetectorEngine:
                     tile_bounds=list(cand["tile_bounds"]) if cand.get("tile_bounds") is not None else None,
                     truncated_at_tile_edge=bool(cand.get("truncated_at_tile_edge", False)),
                     raw_candidate_count=int(cand.get("raw_candidate_count", 1)),
+                    acceptance_status="accepted" if is_accepted else "support_candidate",
+                    threshold_applied=self.acceptance_conf_threshold,
                 )
             )
 

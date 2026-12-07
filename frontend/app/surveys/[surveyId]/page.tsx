@@ -90,8 +90,12 @@ function SurveyWorkspaceContent() {
     );
   }
 
+  const visibleTabs = survey.input_type === "geotagged_images"
+    ? TABS.filter((t) => t.id !== "video" && t.id !== "live")
+    : TABS;
+
   return (
-    <div className="space-y-4">
+    <div className="space-y-6">
       <div className="flex flex-wrap items-center justify-between gap-3">
         <div>
           <div className="flex items-center gap-2">
@@ -99,6 +103,11 @@ function SurveyWorkspaceContent() {
             <StatusBadge status={survey.latest_job?.status || survey.status} />
             <span className="rounded border bg-secondary px-2 py-0.5 text-[11px] font-semibold">
               {survey.workspace.network_type} Workspace
+            </span>
+            <span className="rounded border bg-muted px-2 py-0.5 text-[11px] font-medium">
+              {survey.input_type === "geotagged_images"
+                ? `Geotagged Images (${survey.image_processing_mode === "original_scene_images" ? "Scene Detection" : "Individual Poles"})`
+                : "Video + SRT"}
             </span>
           </div>
           <p className="text-xs text-muted-foreground">
@@ -110,7 +119,7 @@ function SurveyWorkspaceContent() {
 
       {/* Workspace Tabs */}
       <div className="flex flex-wrap gap-1 border-b pb-2" role="tablist">
-        {TABS.map((t) => (
+        {visibleTabs.map((t) => (
           <button
             key={t.id}
             role="tab"
@@ -150,19 +159,35 @@ function SurveyWorkspaceContent() {
 
           <Card size="sm">
             <CardHeader className="pb-1">
-              <CardDescription className="text-xs">Recording Sessions</CardDescription>
+              <CardDescription className="text-xs">
+                {survey.input_type === "geotagged_images" ? "Input Mode" : "Recording Sessions"}
+              </CardDescription>
               <CardTitle className="text-2xl font-bold tabular-nums">
-                {survey.sessions_count}
+                {survey.input_type === "geotagged_images"
+                  ? survey.image_processing_mode === "original_scene_images"
+                    ? "Scene"
+                    : "Individual"
+                  : survey.sessions_count}
               </CardTitle>
             </CardHeader>
             <CardContent className="text-[11px] text-muted-foreground">
-              <button
-                type="button"
-                className="text-primary hover:underline"
-                onClick={() => setActiveTab("video")}
-              >
-                Inspect video & master SRT →
-              </button>
+              {survey.input_type === "geotagged_images" ? (
+                <button
+                  type="button"
+                  className="text-primary hover:underline"
+                  onClick={() => setActiveTab("input")}
+                >
+                  Inspect geotagged images →
+                </button>
+              ) : (
+                <button
+                  type="button"
+                  className="text-primary hover:underline"
+                  onClick={() => setActiveTab("video")}
+                >
+                  Inspect video & master SRT →
+                </button>
+              )}
             </CardContent>
           </Card>
 
@@ -209,6 +234,9 @@ function SurveyWorkspaceContent() {
         <InputValidationPanel
           surveyId={survey.id}
           initialFolder={survey.source_folder}
+          initialInputType={survey.input_type}
+          initialImageMode={survey.image_processing_mode}
+          initialRecursiveScan={survey.recursive_scan}
           onFolderUpdated={() => void load()}
         />
       )}
@@ -217,6 +245,9 @@ function SurveyWorkspaceContent() {
         <ProcessingMonitorPanel
           surveyId={survey.id}
           hasSourceFolder={Boolean(survey.source_folder)}
+          inputType={survey.input_type}
+          imageProcessingMode={survey.image_processing_mode}
+          recursiveScan={survey.recursive_scan}
           onJobFinished={() => void load()}
           onNavigateTab={(tab) => setActiveTab(tab as TabId)}
         />

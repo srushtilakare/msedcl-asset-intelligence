@@ -57,9 +57,12 @@ class ModelSpec(BaseModel):
     batch_size: int = Field(default=1, ge=1)
     input_width: int = Field(gt=0)
     input_height: int = Field(gt=0)
-    confidence_threshold: float = Field(default=0.25, ge=0.0, le=1.0)
+    confidence_threshold: float = Field(default=0.60, ge=0.0, le=1.0)
+    candidate_collection_threshold: float | None = Field(default=None, ge=0.0, le=1.0)
+    acceptance_confidence_threshold: float | None = Field(default=None, ge=0.0, le=1.0)
     iou_threshold: float = Field(default=0.45, ge=0.0, le=1.0)
     model_version: str = "unconfigured"
+    supported_classes: list[str] | None = None
     attribute_name: str | None = None
     supports_top_region: bool = False
     requires_top_region: bool = False
