@@ -167,12 +167,25 @@ class ImagePipelineOrchestrator:
             else False
         )
         batch_size = max(1, int(cfg.get("image_batch_size") or 8))
-        det_collect_thresh = float(cfg.get("detection_candidate_collection_threshold") or 0.25)
+        det_collect_thresh = float(
+            cfg.get("detection_candidate_collection_threshold")
+            if cfg.get("detection_candidate_collection_threshold") is not None
+            else (settings.detection_candidate_collection_threshold or 0.25)
+        )
         det_accept_thresh = float(
             cfg.get("image_detection_confidence_threshold")
             if cfg.get("image_detection_confidence_threshold") is not None
-            else (cfg.get("detection_confidence_threshold") or settings.detection_confidence_threshold or 0.60)
+            else (cfg.get("detection_confidence_threshold") or settings.detection_confidence_threshold or 0.50)
         )
+        det_strong_thresh = float(
+            cfg.get("detection_strong_confidence_threshold")
+            if cfg.get("detection_strong_confidence_threshold") is not None
+            else (getattr(settings, "detection_strong_confidence_threshold", 0.70) or 0.70)
+        )
+        det_filtering_mode = str(
+            cfg.get("detection_filtering_mode") or settings.detection_filtering_mode or "two_stage_collect"
+        )
+        det_infer_thresh = det_accept_thresh if det_filtering_mode == "strict_inference" else min(det_collect_thresh, det_accept_thresh)
         cls_min_conf = float(
             cfg.get("classification_confidence_threshold")
             if cfg.get("classification_confidence_threshold") is not None
@@ -195,6 +208,9 @@ class ImagePipelineOrchestrator:
             "classification_input_policy": cfg.get("classification_input_policy") or "original_only",
             "detection_candidate_collection_threshold": det_collect_thresh,
             "detection_confidence_threshold": det_accept_thresh,
+            "detection_strong_confidence_threshold": det_strong_thresh,
+            "detection_filtering_mode": det_filtering_mode,
+            "model_inference_confidence_threshold": det_infer_thresh,
             "classification_confidence_threshold": cls_min_conf,
             "image_batch_size": batch_size,
             "image_gps_conflict_threshold_meters": gps_conflict_m,
@@ -539,7 +555,7 @@ class ImagePipelineOrchestrator:
                     assert det_adapter is not None
                     raw_preds = det_adapter.detect(
                         upright_bgr,
-                        conf_threshold=det_collect_thresh,
+                        conf_threshold=det_infer_thresh,
                     )
                     recs: list[PoleDetectionRecord] = []
                     for r_idx, rp in enumerate(raw_preds):

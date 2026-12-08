@@ -197,6 +197,7 @@ def detect_recovery_windows(
     half_win_ms = min(max_win_ms * 0.5, 750.0)
     empty_thresh_ms = float(config["empty_interval_seconds"]) * 1000.0
     low_conf = float(config["low_conf_threshold"])
+    strong_conf = float(config.get("strong_conf_threshold", 0.70))
     small_area_ratio = float(config.get("small_bbox_area_ratio", 0.004))
     edge_margin = float(config.get("edge_margin_ratio", 0.03))
     max_retries = int(config.get("max_retries", 1))
@@ -272,15 +273,24 @@ def detect_recovery_windows(
             empty_run = []
     _flush_empty_run(empty_run)
 
-    # 3. Detection-based triggers (low confidence, small box, image boundary, multiple nearby detections)
+    # 3. Detection-based triggers (low/moderate confidence, isolated/fragmented duration, small box, boundary, multi-pole)
     dets_by_frame: dict[int, list[dict[str, Any]]] = {}
     for det in primary_detections:
         dets_by_frame.setdefault(int(det["frame_index"]), []).append(det)
 
-    for gidx, dets in dets_by_frame.items():
+    for idx_pf, pf in enumerate(sorted_primary):
+        gidx = int(pf["global_frame_index"])
+        dets = dets_by_frame.get(gidx)
+        if not dets:
+            continue
         f_rec = fmap_by_idx.get(gidx)
         cidx = int(dets[0].get("source_clip_index") or (f_rec["source_clip_index"] if f_rec else 1))
         pts = float(dets[0].get("timestamp_ms") if dets[0].get("timestamp_ms") is not None else (f_rec["global_pts_ms"] if f_rec else 0.0))
+
+        prev_cnt = int(sorted_primary[idx_pf - 1].get("detections_count") or 0) if idx_pf > 0 else 0
+        next_cnt = int(sorted_primary[idx_pf + 1].get("detections_count") or 0) if idx_pf + 1 < len(sorted_primary) else 0
+        if prev_cnt == 0 and next_cnt == 0:
+            _add_win(cidx, pts - half_win_ms, pts + half_win_ms, 82, "fragmented_or_short_duration_detection", gidx)
 
         if len(dets) >= 2:
             _add_win(cidx, pts - half_win_ms, pts + half_win_ms, 70, "multiple_nearby_detections", gidx)
@@ -289,6 +299,8 @@ def detect_recovery_windows(
             conf = float(det.get("detection_confidence") or 0.0)
             if conf < low_conf:
                 _add_win(cidx, pts - half_win_ms, pts + half_win_ms, 85, "low_confidence_detection", gidx)
+            elif conf < strong_conf:
+                _add_win(cidx, pts - half_win_ms, pts + half_win_ms, 78, "moderate_confidence_detection", gidx)
 
             box = det.get("bounding_box") or []
             img_w = max(1, int(det.get("image_width") or 1920))

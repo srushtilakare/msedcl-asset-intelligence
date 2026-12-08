@@ -54,9 +54,59 @@ class PoleDetectionRecord:
     raw_candidate_count: int = 1
     acceptance_status: str = "accepted"
     threshold_applied: float | None = None
+    confidence_tier: str | None = None
 
     def to_dict(self) -> dict:
         return asdict(self)
+
+
+def classify_detection_confidence_tier(
+    confidence: float,
+    *,
+    acceptance_threshold: float = 0.50,
+    strong_threshold: float = 0.70,
+    collection_threshold: float = 0.25,
+    support_threshold: float = 0.35,
+    filtering_mode: str = "two_stage_collect",
+) -> dict[str, Any]:
+    """
+    Categorize a detection confidence score into explicit experimental tiers.
+
+    Tiers (experimental starting thresholds):
+    - strong_candidate (>= strong_threshold, e.g. 0.70): normal tracking, still requires verification
+    - moderate_candidate (acceptance <= conf < strong, e.g. 0.50..0.70): preserved for tracking & review
+    - weak_support_candidate / weak_recovery_candidate (collection <= conf < acceptance, e.g. 0.25..0.50):
+      collected in two-stage/recovery modes; may support established tracks (>= support_threshold)
+      but never independently creates normal accepted assets without qualifying evidence
+    - ignored (< collection_threshold, e.g. 0.25): ignored by default
+    """
+    c = float(confidence)
+    if c >= float(strong_threshold):
+        tier = "strong_candidate"
+        band = "strong"
+    elif c >= float(acceptance_threshold):
+        tier = "moderate_candidate"
+        band = "moderate"
+    elif c >= float(support_threshold):
+        tier = "weak_support_candidate"
+        band = "weak"
+    elif c >= float(collection_threshold):
+        tier = "weak_recovery_candidate"
+        band = "weak"
+    else:
+        tier = "ignored"
+        band = "ignored"
+
+    is_two_stage = (filtering_mode or "two_stage_collect").strip().lower() == "two_stage_collect"
+    return {
+        "confidence": round(c, 5),
+        "confidence_tier": tier,
+        "confidence_band": band,
+        "eligible_for_normal_tracking": c >= float(acceptance_threshold),
+        "eligible_for_track_support": bool(is_two_stage and c >= float(support_threshold)),
+        "eligible_for_recovery_review": bool(c >= float(collection_threshold) and c < float(acceptance_threshold)),
+        "requires_verification": True,
+    }
 
 
 def diagnose_and_clip_bbox(
@@ -277,6 +327,12 @@ def validate_detection_configuration(
     batch_size: int | None = None,
     sampling_mode: str | None = None,
     target_sampling_fps: float | None = None,
+    *,
+    collection_threshold: float | None = None,
+    strong_threshold: float | None = None,
+    support_threshold: float | None = None,
+    filtering_mode: str | None = None,
+    allow_low_confidence_new_tracks: bool | None = None,
 ) -> dict[str, Any]:
     """Validate requested detection parameters against actual adapter capabilities."""
     caps = get_detector_capabilities(adapter)
@@ -287,6 +343,32 @@ def validate_detection_configuration(
         float(conf_threshold)
         if conf_threshold is not None
         else float(settings.detection_confidence_threshold)
+    )
+    eff_filt_mode = (filtering_mode or settings.detection_filtering_mode or "two_stage_collect").strip().lower()
+    eff_collect = (
+        float(collection_threshold)
+        if collection_threshold is not None
+        else float(settings.detection_candidate_collection_threshold)
+    )
+    eff_strong = (
+        float(strong_threshold)
+        if strong_threshold is not None
+        else float(getattr(settings, "detection_strong_confidence_threshold", 0.70))
+    )
+    eff_support = (
+        float(support_threshold)
+        if support_threshold is not None
+        else float(settings.tracker_low_conf_threshold)
+    )
+    eff_allow_low_new = (
+        bool(allow_low_confidence_new_tracks)
+        if allow_low_confidence_new_tracks is not None
+        else bool(settings.tracker_allow_low_confidence_new_tracks)
+    )
+    eff_model_infer_conf = (
+        min(eff_collect, eff_conf)
+        if eff_filt_mode == "two_stage_collect" and eff_collect < eff_conf
+        else eff_conf
     )
     eff_imgsz = int(imgsz) if imgsz is not None else int(caps["default_imgsz"])
     eff_max_det = int(max_det) if max_det is not None else settings.detection_max_detections
@@ -354,6 +436,20 @@ def validate_detection_configuration(
             "active_runtime": caps.get("active_runtime"),
             "device": caps.get("resolved_device"),
             "confidence_threshold": eff_conf,
+            "acceptance_confidence_threshold": eff_conf,
+            "model_inference_confidence_threshold": eff_model_infer_conf,
+            "candidate_collection_threshold": eff_collect if eff_filt_mode == "two_stage_collect" else eff_conf,
+            "strong_candidate_threshold": eff_strong,
+            "existing_track_support_threshold": eff_support if eff_filt_mode == "two_stage_collect" else eff_conf,
+            "allow_low_confidence_new_tracks": eff_allow_low_new,
+            "filtering_mode": eff_filt_mode,
+            "inference_strategy": (
+                "Strategy B: Two-Stage Collection"
+                if eff_filt_mode == "two_stage_collect"
+                else "Strategy A: Strict Inference"
+            ),
+            "sub_acceptance_candidates_available_from_primary": eff_filt_mode == "two_stage_collect",
+            "thresholds_experimental_note": "Experimental starting thresholds; not yet validated production thresholds.",
             "iou_threshold": None if is_rtdetr else (iou_threshold if iou_threshold is not None else settings.detection_iou_threshold),
             "imgsz": eff_imgsz,
             "max_det": eff_max_det if caps.get("supports_max_det") else None,
@@ -382,6 +478,7 @@ class PoleDetectorEngine:
         batch_size: int | None = None,
         *,
         acceptance_threshold: float | None = None,
+        strong_threshold: float | None = None,
         candidate_collection_threshold: float | None = None,
         support_threshold: float | None = None,
         filtering_mode: str | None = None,
@@ -394,6 +491,18 @@ class PoleDetectorEngine:
             else (float(conf_threshold) if conf_threshold is not None else float(settings.detection_confidence_threshold))
         )
         self.acceptance_conf_threshold = eff_accept
+        self.strong_conf_threshold = float(
+            strong_threshold
+            if strong_threshold is not None
+            else getattr(settings, "detection_strong_confidence_threshold", 0.70)
+        )
+        if self.strong_conf_threshold < self.acceptance_conf_threshold:
+            self.strong_conf_threshold = self.acceptance_conf_threshold
+        self.collection_conf_threshold = float(
+            candidate_collection_threshold
+            if candidate_collection_threshold is not None
+            else settings.detection_candidate_collection_threshold
+        )
         self.filtering_mode = (filtering_mode or "strict_inference").strip().lower()
         if (
             self.filtering_mode == "two_stage_collect"
@@ -454,6 +563,10 @@ class PoleDetectorEngine:
             imgsz=imgsz,
             max_det=self.max_det,
             batch_size=batch_size,
+            collection_threshold=self.collection_conf_threshold,
+            strong_threshold=self.strong_conf_threshold,
+            support_threshold=self.support_conf_threshold,
+            filtering_mode=self.filtering_mode,
         )
 
     def _ensure_dir(self, path: Path) -> None:
@@ -692,10 +805,22 @@ class PoleDetectorEngine:
                     crop_path_str = str(c_path)
                 crop_save_s += max(0.0, time.perf_counter() - t_cs0)
 
+            cand_tier = classify_detection_confidence_tier(
+                conf_val,
+                acceptance_threshold=self.acceptance_conf_threshold,
+                strong_threshold=self.strong_conf_threshold,
+                collection_threshold=self.collection_conf_threshold,
+                support_threshold=self.support_conf_threshold,
+                filtering_mode=self.filtering_mode,
+            )
             cand_quality = (
                 "low_confidence_support_candidate"
                 if not is_accepted
-                else ("low_confidence_candidate" if conf_val < low_conf_cutoff else "standard_candidate")
+                else (
+                    "low_confidence_candidate"
+                    if conf_val < low_conf_cutoff
+                    else ("moderate_confidence_candidate" if conf_val < self.strong_conf_threshold else "strong_candidate")
+                )
             )
 
             records.append(
@@ -728,6 +853,7 @@ class PoleDetectorEngine:
                     recovery_window_id=recovery_window_id,
                     acceptance_status="accepted" if is_accepted else "support_candidate",
                     threshold_applied=self.acceptance_conf_threshold,
+                    confidence_tier=cand_tier["confidence_tier"],
                 )
             )
 
@@ -1098,6 +1224,14 @@ class PoleDetectorEngine:
                 if cv2.imwrite(str(c_path), crop_bgr, [int(cv2.IMWRITE_JPEG_QUALITY), 95]) and c_path.stat().st_size > 0:
                     crop_path_str = str(c_path)
 
+            cand_tier = classify_detection_confidence_tier(
+                conf_val,
+                acceptance_threshold=self.acceptance_conf_threshold,
+                strong_threshold=self.strong_conf_threshold,
+                collection_threshold=self.collection_conf_threshold,
+                support_threshold=self.support_conf_threshold,
+                filtering_mode=self.filtering_mode,
+            )
             rec_status = cand.get("reconciliation_status")
             if not is_accepted:
                 cand_quality = "low_confidence_support_candidate"
@@ -1105,8 +1239,10 @@ class PoleDetectorEngine:
                 cand_quality = "ambiguous_reconciliation"
             elif conf_val < low_conf_cutoff:
                 cand_quality = "low_confidence_candidate"
+            elif conf_val < self.strong_conf_threshold:
+                cand_quality = "moderate_confidence_candidate"
             else:
-                cand_quality = "standard_candidate"
+                cand_quality = "strong_candidate"
 
             records.append(
                 PoleDetectionRecord(
@@ -1144,6 +1280,7 @@ class PoleDetectorEngine:
                     raw_candidate_count=int(cand.get("raw_candidate_count", 1)),
                     acceptance_status="accepted" if is_accepted else "support_candidate",
                     threshold_applied=self.acceptance_conf_threshold,
+                    confidence_tier=cand_tier["confidence_tier"],
                 )
             )
 

@@ -70,7 +70,7 @@ class Settings(BaseSettings):
     adaptive_recovery_fps: float = 6.0
     adaptive_max_additional_budget_ratio: float = 0.50
     adaptive_max_recovery_window_seconds: float = 3.0
-    adaptive_low_conf_threshold: float = 0.40
+    adaptive_low_conf_threshold: float = 0.50
     adaptive_empty_interval_seconds: float = 4.0
     adaptive_boundary_recovery_enabled: bool = True
     adaptive_max_inference_retries: int = 1
@@ -81,7 +81,8 @@ class Settings(BaseSettings):
     inference_device: str = "cpu"
     default_detection_runtime: str = "auto"
     cpu_inference_threads: int | None = None
-    detection_confidence_threshold: float = 0.60  # Initial experimental acceptance threshold
+    detection_confidence_threshold: float = 0.50  # Experimental starting normal inference/acceptance threshold
+    detection_strong_confidence_threshold: float = 0.70  # Experimental strong candidate threshold
     detection_candidate_collection_threshold: float = 0.25
     detection_filtering_mode: str = "two_stage_collect"  # "two_stage_collect" | "strict_inference"
     detection_iou_threshold: float = 0.45
@@ -100,7 +101,7 @@ class Settings(BaseSettings):
     secondary_max_tiles_per_frame: int = 12
     tile_confidence_threshold: float | None = None
     secondary_exploration_budget_ratio: float = 0.25
-    secondary_low_conf_threshold: float = 0.40
+    secondary_low_conf_threshold: float = 0.50
     secondary_small_bbox_area_ratio: float = 0.004
     secondary_empty_interval_seconds: float = 4.0
 
@@ -115,7 +116,7 @@ class Settings(BaseSettings):
     tracker_max_age_seconds: float = 2.0
     tracker_min_hits: int = 2
     tracker_iou_threshold: float = 0.3
-    tracker_high_conf_threshold: float = 0.60
+    tracker_high_conf_threshold: float = 0.50
     tracker_low_conf_threshold: float = 0.35
     tracker_candidate_min_confidence: float | None = None
     tracker_allow_low_confidence_new_tracks: bool = False
@@ -125,7 +126,7 @@ class Settings(BaseSettings):
     tracker_enable_camera_motion_compensation: bool = True
     accuracy_profile: str = "balanced"  # baseline | balanced | experimental_accuracy_improvement
     candidate_verification_enabled: bool = True
-    verification_min_det_confidence: float = 0.60
+    verification_min_det_confidence: float = 0.50
     verification_low_conf_threshold: float = 0.35
     tracklet_association_enabled: bool = True
     tracklet_cross_clip_enabled: bool = True

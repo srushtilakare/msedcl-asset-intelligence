@@ -152,8 +152,9 @@ class _ScenarioClassifier(BaseClassifierAdapter):
 
 
 def test_runtime_defaults_orchestrator_dedup_and_export_e2e(tmp_path: Path, monkeypatch):
-    # 1. Verify runtime Settings defaults match confidence=0.60 and balanced tracking/dedup enabled
-    assert float(settings.detection_confidence_threshold) == pytest.approx(0.60)
+    # 1. Verify runtime Settings defaults match experimental 0.50 normal, 0.70 strong, and balanced tracking/dedup enabled
+    assert float(settings.detection_confidence_threshold) == pytest.approx(0.50)
+    assert float(settings.detection_strong_confidence_threshold) == pytest.approx(0.70)
     assert float(settings.detection_candidate_collection_threshold) == pytest.approx(0.25)
     assert settings.tracker_allow_low_confidence_new_tracks is False
     assert settings.tracker_suppress_same_frame_duplicates is True
@@ -161,8 +162,9 @@ def test_runtime_defaults_orchestrator_dedup_and_export_e2e(tmp_path: Path, monk
     assert settings.tracklet_association_enabled is True
     assert settings.asset_grouping_auto_merge_enabled is True
 
-    eff_bal = _resolve_effective_config(1, False, {"accuracy_profile": "balanced", "detection_confidence_threshold": 0.60})
-    assert eff_bal["tracker_high_conf_threshold"] == pytest.approx(0.60)
+    eff_bal = _resolve_effective_config(1, False, {"accuracy_profile": "balanced", "detection_confidence_threshold": 0.50})
+    assert eff_bal["tracker_high_conf_threshold"] == pytest.approx(0.50)
+    assert eff_bal["detection_strong_confidence_threshold"] == pytest.approx(0.70)
     assert eff_bal["tracker_low_conf_threshold"] == pytest.approx(0.35)
     assert eff_bal["tracker_allow_low_confidence_new_tracks"] is False
     assert eff_bal["tracker_suppress_same_frame_duplicates"] is True
@@ -207,7 +209,8 @@ def test_runtime_defaults_orchestrator_dedup_and_export_e2e(tmp_path: Path, monk
         set_r = client.get("/api/v1/settings")
         assert set_r.status_code == 200
         rt_cfg = set_r.json()["runtime_configurable"]
-        assert float(rt_cfg["detection_confidence_threshold"]) == pytest.approx(0.60)
+        assert float(rt_cfg["detection_confidence_threshold"]) == pytest.approx(0.50)
+        assert float(rt_cfg["detection_strong_confidence_threshold"]) == pytest.approx(0.70)
         assert rt_cfg["tracker_allow_low_confidence_new_tracks"] is False
         assert rt_cfg["tracker_suppress_same_frame_duplicates"] is True
         assert rt_cfg["tracklet_association_enabled"] is True

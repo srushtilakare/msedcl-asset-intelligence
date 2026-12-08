@@ -247,6 +247,11 @@ def _resolve_effective_config(
             if cfg.get("detection_confidence_threshold") is not None
             else settings.detection_confidence_threshold
         ),
+        "detection_strong_confidence_threshold": float(
+            cfg.get("detection_strong_confidence_threshold")
+            if cfg.get("detection_strong_confidence_threshold") is not None
+            else getattr(settings, "detection_strong_confidence_threshold", 0.70)
+        ),
         "detection_candidate_collection_threshold": float(
             cfg.get("detection_candidate_collection_threshold")
             if cfg.get("detection_candidate_collection_threshold") is not None
@@ -425,7 +430,16 @@ def _resolve_effective_config(
         "verification_min_det_confidence": float(
             cfg.get("verification_min_det_confidence")
             if cfg.get("verification_min_det_confidence") is not None
+            else cfg.get("detection_confidence_threshold")
+            if cfg.get("detection_confidence_threshold") is not None
             else settings.verification_min_det_confidence
+        ),
+        "verification_strong_det_confidence": float(
+            cfg.get("verification_strong_det_confidence")
+            if cfg.get("verification_strong_det_confidence") is not None
+            else cfg.get("detection_strong_confidence_threshold")
+            if cfg.get("detection_strong_confidence_threshold") is not None
+            else getattr(settings, "detection_strong_confidence_threshold", 0.70)
         ),
         "verification_low_conf_threshold": float(
             cfg.get("verification_low_conf_threshold")
@@ -1368,6 +1382,7 @@ class PipelineOrchestrator:
                 else target_sampling_fps
             )
             eff_cfg["adaptive_recovery_config"] = adaptive_cfg
+            adaptive_cfg["strong_conf_threshold"] = eff_cfg.get("detection_strong_confidence_threshold", 0.70)
 
             est_info = estimate_sampled_frames(
                 sessions_list,
@@ -1413,6 +1428,11 @@ class PipelineOrchestrator:
                 batch_size=eff_cfg.get("detection_batch_size"),
                 sampling_mode=sampling_mode,
                 target_sampling_fps=target_sampling_fps,
+                collection_threshold=eff_cfg.get("detection_candidate_collection_threshold"),
+                strong_threshold=eff_cfg.get("detection_strong_confidence_threshold"),
+                support_threshold=eff_cfg.get("tracker_low_conf_threshold"),
+                filtering_mode=eff_cfg.get("detection_filtering_mode"),
+                allow_low_confidence_new_tracks=eff_cfg.get("tracker_allow_low_confidence_new_tracks"),
             )
             eff_cfg["effective_detection_config"] = det_cfg_val["effective_config"]
             eff_cfg["unsupported_detection_options"] = det_cfg_val["unsupported_options"]
@@ -1446,6 +1466,7 @@ class PipelineOrchestrator:
                 small_bbox_area_ratio=eff_cfg.get("secondary_small_bbox_area_ratio"),
                 empty_interval_seconds=eff_cfg.get("secondary_empty_interval_seconds"),
             )
+            secondary_cfg["strong_conf_threshold"] = eff_cfg.get("detection_strong_confidence_threshold", 0.70)
             secondary_enabled = bool(secondary_cfg["enabled"])
             multi_pass_enabled = recovery_enabled or secondary_enabled
             eff_cfg["secondary_inference_config"] = secondary_cfg
@@ -1472,6 +1493,7 @@ class PipelineOrchestrator:
                 )
 
             eff_accept_thresh = float(eff_cfg["detection_confidence_threshold"])
+            eff_strong_thresh = float(eff_cfg.get("detection_strong_confidence_threshold", 0.70))
             eff_collect_thresh = float(
                 min(eff_cfg["detection_candidate_collection_threshold"], eff_accept_thresh)
             )
@@ -1483,6 +1505,7 @@ class PipelineOrchestrator:
                 detector_adapter,
                 conf_threshold=eff_accept_thresh,
                 acceptance_threshold=eff_accept_thresh,
+                strong_threshold=eff_strong_thresh,
                 candidate_collection_threshold=eff_collect_thresh,
                 support_threshold=eff_support_thresh,
                 filtering_mode=eff_cfg.get("detection_filtering_mode") or "two_stage_collect",
@@ -2563,9 +2586,17 @@ class PipelineOrchestrator:
             low_conf_support_total = sum(int(d.get("low_conf_support_used_count") or 0) for d in all_session_track_diags)
             filtering_override = {
                 "low_confidence_observations_used_for_track_support": low_conf_support_total,
+                "effective_inference_threshold": detector_engine.inference_conf_threshold,
                 "effective_acceptance_threshold": eff_accept_thresh,
+                "effective_strong_candidate_threshold": eff_strong_thresh,
                 "effective_collection_threshold": eff_collect_thresh,
                 "effective_filtering_mode": eff_cfg.get("detection_filtering_mode") or "two_stage_collect",
+                "inference_strategy": (
+                    "Strategy B: Two-Stage Collection"
+                    if (eff_cfg.get("detection_filtering_mode") or "two_stage_collect") == "two_stage_collect"
+                    else "Strategy A: Strict Inference"
+                ),
+                "sub_acceptance_candidates_available_from_primary": (eff_cfg.get("detection_filtering_mode") or "two_stage_collect") == "two_stage_collect",
                 "effective_track_support_threshold": eff_support_thresh,
                 "allow_low_confidence_new_tracks": bool(eff_cfg.get("tracker_allow_low_confidence_new_tracks")),
             }
@@ -2678,6 +2709,7 @@ class PipelineOrchestrator:
                 retain_unconfirmed=eff_cfg.get("asset_grouping_retain_unconfirmed"),
                 cross_clip_max_gap_seconds=eff_cfg.get("cross_clip_max_gap_seconds"),
                 acceptance_threshold=eff_accept_thresh_assoc,
+                strong_threshold=float(eff_cfg.get("detection_strong_confidence_threshold") or 0.70),
             )
             eff_cfg["asset_grouping_config"] = grouping_cfg
             full_view_cfg = resolve_full_view_selection_config(eff_cfg)
@@ -2812,14 +2844,20 @@ class PipelineOrchestrator:
                     asset.selected_image_detection_confidence = sel_obs_conf
                     acc_metrics_blk = {
                         "acceptance_threshold": round(eff_accept_thresh_assoc, 4),
+                        "strong_candidate_threshold": round(float(eff_cfg.get("detection_strong_confidence_threshold") or 0.70), 4),
+                        "confidence_tier": asset.confidence_tier,
                         "track_init_confidence": round(float(asset.track_init_confidence), 4),
                         "max_detection_confidence": round(float(asset.max_detection_confidence), 4),
+                        "median_detection_confidence": round(float(asset.median_detection_confidence), 4),
                         "mean_detection_confidence": round(float(asset.mean_detection_confidence), 4),
                         "selected_image_detection_confidence": (
                             round(sel_obs_conf, 4) if sel_obs_conf is not None else None
                         ),
                         "supporting_observation_count": int(asset.supporting_observation_count),
                         "accepted_observation_count": int(asset.accepted_observation_count),
+                        "strong_observation_count": int(asset.strong_observation_count),
+                        "moderate_observation_count": int(asset.moderate_observation_count),
+                        "weak_observation_count": int(asset.weak_observation_count),
                         "acceptance_reason": asset.acceptance_reason,
                         "association_outcome": asset.association_outcome,
                     }

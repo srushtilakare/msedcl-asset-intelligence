@@ -1145,6 +1145,11 @@ def _run_threshold_evaluation_sweep(
     runs_by_thresh: dict[float, dict[str, Any]] = {}
     has_manual_labels = bool(manual_review_by_code)
 
+    all_cached_list = [d for dl in detections_by_sid.values() for d in dl]
+    raw_strong_cnt = sum(1 for d in all_cached_list if float(d.get("detection_confidence") or 0.0) >= 0.70)
+    raw_moderate_cnt = sum(1 for d in all_cached_list if 0.50 <= float(d.get("detection_confidence") or 0.0) < 0.70)
+    raw_weak_cnt = sum(1 for d in all_cached_list if 0.25 <= float(d.get("detection_confidence") or 0.0) < 0.50)
+
     for th in thresholds:
         cfg = {
             **EXPERIMENT_PRESETS["G_conf_060_combined"],
@@ -1205,16 +1210,32 @@ def _run_threshold_evaluation_sweep(
             else None
         )
 
+        susp_total = sum(
+            1
+            for a in res["assets"]
+            if a.get("verification_status") == "suspected_false_positive"
+        )
+        accepted_strong_cnt = sum(1 for d in all_cached_list if float(d.get("detection_confidence") or 0.0) >= max(th, 0.70))
+        accepted_moderate_cnt = sum(1 for d in all_cached_list if max(th, 0.50) <= float(d.get("detection_confidence") or 0.0) < 0.70)
+        weak_rec_cands = sum(1 for d in all_cached_list if 0.25 <= float(d.get("detection_confidence") or 0.0) < th)
+
         sweep_summary.append(
             {
                 "threshold": th,
                 "original_detection_count": c["raw_detector_predictions"],
                 "accepted_detection_count": c["accepted_detections"],
                 "filtered_detection_count": c["filtered_low_confidence_detections"],
+                "strong_candidates_ge_0_70": raw_strong_cnt,
+                "moderate_candidates_0_50_to_0_70": raw_moderate_cnt,
+                "weak_recovery_candidates_0_25_to_0_50": raw_weak_cnt,
+                "accepted_strong_count": accepted_strong_cnt,
+                "accepted_moderate_count": accepted_moderate_cnt,
+                "below_threshold_recovery_candidates": weak_rec_cands,
                 "low_conf_track_support_count": c["low_conf_track_support_count"],
                 "temporal_tracks": c["temporal_tracks"],
                 "single_observation_tracks": c["single_observation_tracks"],
                 "proposed_physical_asset_count": c["proposed_physical_asset_groups"],
+                "suspicious_non_pole_candidates": susp_total,
                 "assets_with_valid_coordinates": c["assets_with_valid_coordinates"],
                 "manually_confirmed_false_positives_removed": confirmed_fp_removed,
                 "manually_confirmed_genuine_poles_retained": confirmed_poles_retained,
@@ -1341,9 +1362,10 @@ def _write_threshold_comparison_artifacts(
     ]
     summary_rows = "".join(
         f"<tr><td>{r['threshold']:.2f}</td><td>{r['original_detection_count']}</td><td>{r['accepted_detection_count']}</td>"
-        f"<td>{r['filtered_detection_count']}</td><td>{r['low_conf_track_support_count']}</td>"
+        f"<td>{r['filtered_detection_count']}</td><td>{r['strong_candidates_ge_0_70']}</td><td>{r['accepted_moderate_count']}</td>"
+        f"<td>{r['below_threshold_recovery_candidates']}</td><td>{r['low_conf_track_support_count']}</td>"
         f"<td>{r['proposed_physical_asset_count']}</td><td>{r['potentially_missed_genuine_poles_heuristic']}</td>"
-        f"<td>{r['remaining_high_confidence_suspicious_objects']}</td></tr>"
+        f"<td>{r['suspicious_non_pole_candidates']}</td></tr>"
         for r in sweep_summary
     )
     sections_html = "".join(
@@ -1356,11 +1378,62 @@ def _write_threshold_comparison_artifacts(
         </head><body>
         <h1>Detection Confidence Threshold Comparison — Survey {html.escape(survey_id)}</h1>
         <p><strong>Note:</strong> Cached RT-DETR detections had collection floor <code>0.25</code>. Unverified filtered items are NOT auto-labeled as confirmed non-poles; inspect crops below before final approval.</p>
-        <table><thead><tr><th>Threshold</th><th>Orig Dets</th><th>Accepted (&ge;T)</th><th>Filtered (&lt;T)</th><th>Track Support</th><th>Proposed Assets</th><th>Potentially Missed Poles (Heuristic)</th><th>Remaining Suspicious High-Conf</th></tr></thead><tbody>{summary_rows}</tbody></table>
+        <table><thead><tr><th>Threshold</th><th>Orig Dets</th><th>Accepted (&ge;T)</th><th>Filtered (&lt;T)</th><th>Strong (&ge;0.70)</th><th>Moderate ([max(T,0.50),0.70))</th><th>Weak Rec (&lt;T)</th><th>Track Support</th><th>Proposed Assets</th><th>Potentially Missed Poles (Heuristic)</th><th>Suspicious Candidates</th></tr></thead><tbody>{summary_rows}</tbody></table>
         {sections_html}
         </body></html>""",
         encoding="utf-8",
     )
+
+    gt_template_path = out_dir / "ground_truth_annotation_template.csv"
+    with gt_template_path.open("w", newline="", encoding="utf-8") as gt_fh:
+        gt_fields = [
+            "original_asset_code",
+            "proposed_asset_at_primary",
+            "source_video",
+            "global_frame_index",
+            "observation_count",
+            "max_detection_confidence",
+            "selected_detection_confidence",
+            "predicted_class",
+            "classification_confidence",
+            "verification_status_at_primary",
+            "passes_0_50",
+            "passes_0_70",
+            "gt_pole_id",
+            "verification_status",
+            "is_genuine_pole",
+            "pole_class",
+            "false_positive_category",
+            "notes",
+        ]
+        gw = csv.DictWriter(gt_fh, fieldnames=gt_fields)
+        gw.writeheader()
+        for ea in existing_db_assets:
+            ac = ea["asset_code"]
+            prop_a = retained_by_orig.get(ac)
+            max_det = float(ea.get("max_detection_confidence") or 0.0)
+            gw.writerow(
+                {
+                    "original_asset_code": ac,
+                    "proposed_asset_at_primary": prop_a["asset_id"] if prop_a else "",
+                    "source_video": ea.get("source_video") or "",
+                    "global_frame_index": ea.get("global_frame_index") or "",
+                    "observation_count": int(ea.get("observation_count") or 1),
+                    "max_detection_confidence": round(max_det, 4),
+                    "selected_detection_confidence": round(float(ea.get("selected_detection_confidence") or 0.0), 4),
+                    "predicted_class": ea.get("predicted_class") or "",
+                    "classification_confidence": round(float(ea.get("classification_confidence") or 0.0), 4),
+                    "verification_status_at_primary": prop_a["verification_status"] if prop_a else "filtered_below_threshold",
+                    "passes_0_50": max_det >= 0.50,
+                    "passes_0_70": max_det >= 0.70,
+                    "gt_pole_id": "",
+                    "verification_status": "",
+                    "is_genuine_pole": "",
+                    "pole_class": "",
+                    "false_positive_category": "",
+                    "notes": "",
+                }
+            )
 
 
 def main() -> int:
@@ -1474,7 +1547,7 @@ def main() -> int:
 
     thresh_list = [float(x.strip()) for x in str(args.threshold_sweep).split(",") if x.strip()]
     if thresh_list:
-        primary_t = float(args.acceptance_threshold) if args.acceptance_threshold is not None else 0.60
+        primary_t = float(args.acceptance_threshold) if args.acceptance_threshold is not None else 0.50
         th_summary, th_runs = _run_threshold_evaluation_sweep(
             survey_id=args.survey_id,
             survey_dir=survey_dir,

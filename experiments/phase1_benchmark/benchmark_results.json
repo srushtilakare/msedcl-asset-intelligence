@@ -1,0 +1,368 @@
+{
+  "benchmark_frames": [
+    {
+      "case_id": "clear_nearby_and_moderate",
+      "category": "clear_nearby_plus_moderate",
+      "video": "data/raw/Itwara/DJI_20261015120334_0274_D.MP4",
+      "source_frame_index": 0,
+      "notes": "Contains clear nearby pole plus moderate-confidence secondary pole",
+      "frame_path": "C:\\Users\\srush\\OneDrive\\Desktop\\msedcl-asset-intelligence\\experiments\\phase1_benchmark\\frames\\01_clear_nearby_and_moderate_f0.jpg",
+      "resolution": "3840x2160"
+    },
+    {
+      "case_id": "moderate_partial_and_weak",
+      "category": "moderate_and_partial_tree_cover",
+      "video": "data/raw/Itwara/DJI_20261015120337_0275_D.MP4",
+      "source_frame_index": 111,
+      "notes": "Contains moderate confidence candidate near vegetation",
+      "frame_path": "C:\\Users\\srush\\OneDrive\\Desktop\\msedcl-asset-intelligence\\experiments\\phase1_benchmark\\frames\\02_moderate_partial_and_weak_f111.jpg",
+      "resolution": "3840x2160"
+    },
+    {
+      "case_id": "distant_small_pole",
+      "category": "distant_small_pole",
+      "video": "data/raw/Itwara/DJI_20261015121735_0327_D.MP4",
+      "source_frame_index": 621,
+      "notes": "Contains small distant pole bounding box (<0.4% area on 4K frame)",
+      "frame_path": "C:\\Users\\srush\\OneDrive\\Desktop\\msedcl-asset-intelligence\\experiments\\phase1_benchmark\\frames\\03_distant_small_pole_f621.jpg",
+      "resolution": "3840x2160"
+    },
+    {
+      "case_id": "distant_moderate_pole",
+      "category": "distant_small_moderate_pole",
+      "video": "data/raw/Itwara/DJI_20261015122732_0354_D.MP4",
+      "source_frame_index": 365,
+      "notes": "Small distant pole around 0.68 confidence",
+      "frame_path": "C:\\Users\\srush\\OneDrive\\Desktop\\msedcl-asset-intelligence\\experiments\\phase1_benchmark\\frames\\04_distant_moderate_pole_f365.jpg",
+      "resolution": "3840x2160"
+    },
+    {
+      "case_id": "suspicious_rooftop_clutter",
+      "category": "vehicles_rooftops_pipes_clutter",
+      "video": "data/raw/Itwara/DJI_20261015122827_0358_D.MP4",
+      "source_frame_index": 642,
+      "notes": "Frame with high-confidence suspicious non-pole candidate (POLE-0174 / rooftop pipe/cable)",
+      "frame_path": "C:\\Users\\srush\\OneDrive\\Desktop\\msedcl-asset-intelligence\\experiments\\phase1_benchmark\\frames\\05_suspicious_rooftop_clutter_f642.jpg",
+      "resolution": "3840x2160"
+    },
+    {
+      "case_id": "zero_det_coverage_frame",
+      "category": "selected_zero_detection_coverage",
+      "video": "data/raw/Itwara/DJI_20261015120431_0279_D.MP4",
+      "source_frame_index": 31,
+      "notes": "Primary coverage frame with 0 cached detections tested for missed poles in tiled vs full-frame pass",
+      "frame_path": "C:\\Users\\srush\\OneDrive\\Desktop\\msedcl-asset-intelligence\\experiments\\phase1_benchmark\\frames\\06_zero_det_coverage_frame_f31.jpg",
+      "resolution": "3840x2160"
+    }
+  ],
+  "strategy_comparison": [
+    {
+      "config_id": "strategyA_strict_640",
+      "imgsz": 640,
+      "filtering_mode": "strict_inference",
+      "model_inference_conf": 0.5,
+      "acceptance_conf": 0.5,
+      "wall_seconds_total": 17.459,
+      "mean_ms_per_frame": 2909.8,
+      "total_collected": 3,
+      "accepted_ge_0_50": 3,
+      "strong_ge_0_70": 1,
+      "moderate_0_50_to_0_70": 2,
+      "weak_0_25_to_0_50": 0
+    },
+    {
+      "config_id": "strategyA_strict_960",
+      "imgsz": 960,
+      "filtering_mode": "strict_inference",
+      "model_inference_conf": 0.5,
+      "acceptance_conf": 0.5,
+      "wall_seconds_total": 31.836,
+      "mean_ms_per_frame": 5306.0,
+      "total_collected": 5,
+      "accepted_ge_0_50": 5,
+      "strong_ge_0_70": 2,
+      "moderate_0_50_to_0_70": 3,
+      "weak_0_25_to_0_50": 0
+    },
+    {
+      "config_id": "strategyA_strict_1280",
+      "imgsz": 1280,
+      "filtering_mode": "strict_inference",
+      "model_inference_conf": 0.5,
+      "acceptance_conf": 0.5,
+      "wall_seconds_total": 76.872,
+      "mean_ms_per_frame": 12812.0,
+      "total_collected": 9,
+      "accepted_ge_0_50": 9,
+      "strong_ge_0_70": 3,
+      "moderate_0_50_to_0_70": 6,
+      "weak_0_25_to_0_50": 0
+    },
+    {
+      "config_id": "strategyB_twostage_1280",
+      "imgsz": 1280,
+      "filtering_mode": "two_stage_collect",
+      "model_inference_conf": 0.25,
+      "acceptance_conf": 0.5,
+      "wall_seconds_total": 66.702,
+      "mean_ms_per_frame": 11117.0,
+      "total_collected": 10,
+      "accepted_ge_0_50": 9,
+      "strong_ge_0_70": 3,
+      "moderate_0_50_to_0_70": 6,
+      "weak_0_25_to_0_50": 1
+    }
+  ],
+  "per_frame_details": [
+    {
+      "config_id": "strategyA_strict_640",
+      "frames": [
+        {
+          "case_id": "clear_nearby_and_moderate",
+          "latency_ms": 7061.7,
+          "accepted_ge_0_50": [
+            0.6454
+          ],
+          "support_or_weak": []
+        },
+        {
+          "case_id": "moderate_partial_and_weak",
+          "latency_ms": 2082.3,
+          "accepted_ge_0_50": [
+            0.9532
+          ],
+          "support_or_weak": []
+        },
+        {
+          "case_id": "distant_small_pole",
+          "latency_ms": 2064.2,
+          "accepted_ge_0_50": [
+            0.5811
+          ],
+          "support_or_weak": []
+        },
+        {
+          "case_id": "distant_moderate_pole",
+          "latency_ms": 2079.5,
+          "accepted_ge_0_50": [],
+          "support_or_weak": []
+        },
+        {
+          "case_id": "suspicious_rooftop_clutter",
+          "latency_ms": 2108.6,
+          "accepted_ge_0_50": [],
+          "support_or_weak": []
+        },
+        {
+          "case_id": "zero_det_coverage_frame",
+          "latency_ms": 2062.1,
+          "accepted_ge_0_50": [],
+          "support_or_weak": []
+        }
+      ]
+    },
+    {
+      "config_id": "strategyA_strict_960",
+      "frames": [
+        {
+          "case_id": "clear_nearby_and_moderate",
+          "latency_ms": 5090.0,
+          "accepted_ge_0_50": [
+            0.8598,
+            0.6095
+          ],
+          "support_or_weak": []
+        },
+        {
+          "case_id": "moderate_partial_and_weak",
+          "latency_ms": 5074.0,
+          "accepted_ge_0_50": [
+            0.9583
+          ],
+          "support_or_weak": []
+        },
+        {
+          "case_id": "distant_small_pole",
+          "latency_ms": 5764.4,
+          "accepted_ge_0_50": [
+            0.5761,
+            0.5177
+          ],
+          "support_or_weak": []
+        },
+        {
+          "case_id": "distant_moderate_pole",
+          "latency_ms": 4457.0,
+          "accepted_ge_0_50": [],
+          "support_or_weak": []
+        },
+        {
+          "case_id": "suspicious_rooftop_clutter",
+          "latency_ms": 5439.2,
+          "accepted_ge_0_50": [],
+          "support_or_weak": []
+        },
+        {
+          "case_id": "zero_det_coverage_frame",
+          "latency_ms": 6011.1,
+          "accepted_ge_0_50": [],
+          "support_or_weak": []
+        }
+      ]
+    },
+    {
+      "config_id": "strategyA_strict_1280",
+      "frames": [
+        {
+          "case_id": "clear_nearby_and_moderate",
+          "latency_ms": 9957.9,
+          "accepted_ge_0_50": [
+            0.9367,
+            0.673
+          ],
+          "support_or_weak": []
+        },
+        {
+          "case_id": "moderate_partial_and_weak",
+          "latency_ms": 10372.5,
+          "accepted_ge_0_50": [
+            0.9594,
+            0.5715
+          ],
+          "support_or_weak": []
+        },
+        {
+          "case_id": "distant_small_pole",
+          "latency_ms": 13227.8,
+          "accepted_ge_0_50": [
+            0.801,
+            0.5313
+          ],
+          "support_or_weak": []
+        },
+        {
+          "case_id": "distant_moderate_pole",
+          "latency_ms": 18675.4,
+          "accepted_ge_0_50": [
+            0.6844
+          ],
+          "support_or_weak": []
+        },
+        {
+          "case_id": "suspicious_rooftop_clutter",
+          "latency_ms": 10805.2,
+          "accepted_ge_0_50": [
+            0.6463,
+            0.5696
+          ],
+          "support_or_weak": []
+        },
+        {
+          "case_id": "zero_det_coverage_frame",
+          "latency_ms": 13833.2,
+          "accepted_ge_0_50": [],
+          "support_or_weak": []
+        }
+      ]
+    },
+    {
+      "config_id": "strategyB_twostage_1280",
+      "frames": [
+        {
+          "case_id": "clear_nearby_and_moderate",
+          "latency_ms": 14657.3,
+          "accepted_ge_0_50": [
+            0.9367,
+            0.673
+          ],
+          "support_or_weak": []
+        },
+        {
+          "case_id": "moderate_partial_and_weak",
+          "latency_ms": 13334.0,
+          "accepted_ge_0_50": [
+            0.9594,
+            0.5715
+          ],
+          "support_or_weak": []
+        },
+        {
+          "case_id": "distant_small_pole",
+          "latency_ms": 10843.1,
+          "accepted_ge_0_50": [
+            0.801,
+            0.5313
+          ],
+          "support_or_weak": [
+            0.3517
+          ]
+        },
+        {
+          "case_id": "distant_moderate_pole",
+          "latency_ms": 10699.5,
+          "accepted_ge_0_50": [
+            0.6844
+          ],
+          "support_or_weak": []
+        },
+        {
+          "case_id": "suspicious_rooftop_clutter",
+          "latency_ms": 8093.0,
+          "accepted_ge_0_50": [
+            0.6463,
+            0.5696
+          ],
+          "support_or_weak": []
+        },
+        {
+          "case_id": "zero_det_coverage_frame",
+          "latency_ms": 9074.8,
+          "accepted_ge_0_50": [],
+          "support_or_weak": []
+        }
+      ]
+    }
+  ],
+  "targeted_tiled_recovery": {
+    "target_cases": [
+      "distant_small_pole",
+      "zero_det_coverage_frame"
+    ],
+    "wall_seconds_total": 122.779,
+    "mean_ms_per_tiled_frame": 61389.5,
+    "results": [
+      {
+        "case_id": "distant_small_pole",
+        "grid_tiles": 8,
+        "tiles_processed": 6,
+        "raw_tile_candidates": 5,
+        "reconciled_candidates": 4,
+        "accepted_ge_0_50": [
+          0.8256,
+          0.6862,
+          0.6253,
+          0.5613
+        ],
+        "weak_support_0_35_to_0_50": [],
+        "suppressed_tile_duplicates": 1
+      },
+      {
+        "case_id": "zero_det_coverage_frame",
+        "grid_tiles": 8,
+        "tiles_processed": 6,
+        "raw_tile_candidates": 4,
+        "reconciled_candidates": 4,
+        "accepted_ge_0_50": [
+          0.5469
+        ],
+        "weak_support_0_35_to_0_50": [
+          0.4396,
+          0.3914,
+          0.3886
+        ],
+        "suppressed_tile_duplicates": 0
+      }
+    ]
+  },
+  "note": "Controlled 6-frame benchmark using RT-detr-best.pt on CPU without running full survey."
+}

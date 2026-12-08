@@ -112,12 +112,21 @@ def build_detection_coverage_report(
         )
 
     confidences = [float(d["detection_confidence"]) for d in detections if d.get("detection_confidence") is not None]
+    eff_acc = float(effective_config.get("acceptance_confidence_threshold") or effective_config.get("confidence_threshold") or 0.50)
+    eff_strong = float(effective_config.get("strong_candidate_threshold") or 0.70)
+    eff_collect = float(effective_config.get("candidate_collection_threshold") or 0.25)
     conf_hist = {
         "<0.25": sum(1 for c in confidences if c < 0.25),
         "0.25_to_0.40": sum(1 for c in confidences if 0.25 <= c < 0.40),
         "0.40_to_0.60": sum(1 for c in confidences if 0.40 <= c < 0.60),
         "0.60_to_0.80": sum(1 for c in confidences if 0.60 <= c < 0.80),
         ">=0.80": sum(1 for c in confidences if c >= 0.80),
+    }
+    tier_hist = {
+        "<0.25_ignored": sum(1 for c in confidences if c < eff_collect),
+        "0.25_to_0.50_weak": sum(1 for c in confidences if eff_collect <= c < eff_acc),
+        "0.50_to_0.70_moderate": sum(1 for c in confidences if eff_acc <= c < eff_strong),
+        ">=0.70_strong": sum(1 for c in confidences if c >= eff_strong),
     }
 
     widths: list[float] = []
@@ -139,7 +148,10 @@ def build_detection_coverage_report(
             else:
                 size_buckets["medium"] += 1
 
-    low_conf_count = sum(1 for d in detections if d.get("candidate_quality") in {"low_confidence_candidate", "low_confidence_support_candidate"})
+    low_conf_count = sum(1 for d in detections if d.get("candidate_quality") in {"low_confidence_candidate", "low_confidence_support_candidate", "moderate_confidence_candidate"})
+    strong_cand_count = sum(1 for c in confidences if c >= eff_strong)
+    moderate_cand_count = sum(1 for c in confidences if eff_acc <= c < eff_strong)
+    weak_cand_retained_count = sum(1 for c in confidences if eff_collect <= c < eff_acc)
     rej_list = rejected_candidates or []
     rej_breakdown = dict(Counter(str(r.get("reason") or "unknown") for r in rej_list))
     accepted_det_count = sum(1 for d in detections if d.get("acceptance_status", "accepted") == "accepted")
@@ -162,6 +174,9 @@ def build_detection_coverage_report(
     computed_filtering = {
         "raw_detector_predictions": len(detections) + len(rej_list),
         "accepted_detections": accepted_det_count,
+        "strong_candidates": strong_cand_count,
+        "moderate_candidates": moderate_cand_count,
+        "weak_candidates_retained": weak_cand_retained_count,
         "support_candidates_retained": support_cand_count,
         "filtered_low_confidence_detections": filtered_low_conf_count,
         "invalid_bounding_boxes": invalid_bbox_count,
@@ -295,6 +310,7 @@ def build_detection_coverage_report(
             "confidence_distribution": {
                 **_numeric_summary(confidences),
                 "histogram": conf_hist,
+                "tier_histogram": tier_hist,
             },
             "bbox_size_distribution": {
                 "width_px": _numeric_summary(widths),

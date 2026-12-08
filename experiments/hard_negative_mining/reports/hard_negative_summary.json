@@ -1,12 +1,30 @@
 {
-  "survey_id": "9f1af9e3-7467-4412-a91e-d991f2ec2e1f",
+  "survey_id": "4b560ab0-1021-4b5a-b9d4-60ba6732e6dd",
   "output_root": "C:\\Users\\srush\\OneDrive\\Desktop\\msedcl-asset-intelligence\\experiments\\hard_negative_mining",
   "manifest_csv": "C:\\Users\\srush\\OneDrive\\Desktop\\msedcl-asset-intelligence\\experiments\\hard_negative_mining\\manifests\\hard_negative_mining_manifest.csv",
   "counts": {
-    "candidate_negatives": 9,
+    "candidate_negatives": 1,
     "confirmed_negatives": 0,
     "confirmed_positives": 0,
-    "frames_preserved": 9
+    "frames_preserved": 1
   },
-  "safety_note": "Unreviewed suspected false positives stay strictly in candidate_negatives/. Only manually confirmed non-pole detections enter confirmed_negatives/."
+  "confirmed_negative_categories": [
+    "trees_vegetation",
+    "houses_rooftops",
+    "roads_shadows",
+    "vehicles",
+    "pipes_cables",
+    "railings",
+    "other_non_electrical"
+  ],
+  "confirmed_negative_category_counts": {
+    "trees_vegetation": 0,
+    "houses_rooftops": 0,
+    "roads_shadows": 0,
+    "vehicles": 0,
+    "pipes_cables": 0,
+    "railings": 0,
+    "other_non_electrical": 0
+  },
+  "safety_note": "Unreviewed suspected false positives stay strictly in candidate_negatives/. Only manually confirmed non-pole detections enter confirmed_negatives/<category>/."
 }

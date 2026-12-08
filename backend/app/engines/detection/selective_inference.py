@@ -431,7 +431,8 @@ def plan_secondary_inference_targets(
             },
         }
 
-    low_conf_thresh = float(config.get("low_conf_threshold", 0.40))
+    low_conf_thresh = float(config.get("low_conf_threshold", 0.50))
+    strong_conf_thresh = float(config.get("strong_conf_threshold", 0.70))
     small_area_thresh = float(config.get("small_bbox_area_ratio", 0.004))
     empty_interval_ms = float(config.get("empty_interval_seconds", 4.0)) * 1000.0
     max_frames_budget = int(config["secondary_max_frames"])
@@ -471,7 +472,7 @@ def plan_secondary_inference_targets(
     trigger_candidates: list[dict[str, Any]] = []
     exploration_candidates: list[dict[str, Any]] = []
 
-    for pf in ordered_frames:
+    for idx_pf, pf in enumerate(ordered_frames):
         gidx = int(pf["global_frame_index"])
         pts_ms = float(pf.get("timestamp_ms") or 0.0)
         dets = raw_detections_by_frame.get(gidx, [])
@@ -483,6 +484,15 @@ def plan_secondary_inference_targets(
             reasons.append("multiple_closely_spaced_poles")
             priorities.append(78)
 
+        if len(dets) >= 1:
+            prev_gidx = int(ordered_frames[idx_pf - 1]["global_frame_index"]) if idx_pf > 0 else None
+            next_gidx = int(ordered_frames[idx_pf + 1]["global_frame_index"]) if idx_pf + 1 < len(ordered_frames) else None
+            prev_empty = prev_gidx is not None and len(raw_detections_by_frame.get(prev_gidx, [])) == 0
+            next_empty = next_gidx is not None and len(raw_detections_by_frame.get(next_gidx, [])) == 0
+            if prev_empty and next_empty:
+                reasons.append("isolated_or_fragmented_pole")
+                priorities.append(82)
+
         for det in dets:
             conf = float(det.get("detection_confidence") or det.get("confidence") or 0.0)
             box = det.get("bounding_box") or []
@@ -491,6 +501,11 @@ def plan_secondary_inference_targets(
             if conf < low_conf_thresh:
                 reasons.append("low_confidence_detection")
                 priorities.append(85)
+                if len(box) == 4:
+                    priority_boxes.append([float(v) for v in box])
+            elif conf < strong_conf_thresh:
+                reasons.append("moderate_confidence_detection")
+                priorities.append(76)
                 if len(box) == 4:
                     priority_boxes.append([float(v) for v in box])
             if len(box) == 4:

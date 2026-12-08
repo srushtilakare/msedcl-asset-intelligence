@@ -44,6 +44,7 @@ class ProcessSurveyRequest(BaseModel):
     target_stage: str | None = None
     probe_packets: bool = True
     detection_confidence_threshold: float | None = Field(default=None, ge=0.25, le=0.95)
+    detection_strong_confidence_threshold: float | None = Field(default=None, ge=0.50, le=0.99)
     detection_candidate_collection_threshold: float | None = Field(default=None, ge=0.0, le=1.0)
     detection_filtering_mode: Literal["two_stage_collect", "strict_inference"] | None = None
     classification_confidence_threshold: float | None = Field(default=None, ge=0.0, le=1.0)
@@ -178,6 +179,7 @@ class RuntimeSettingsUpdate(BaseModel):
     session_max_spatial_gap_meters: float | None = Field(default=None, ge=1.0)
     sync_tolerance_ms: float | None = Field(default=None, ge=1.0)
     detection_confidence_threshold: float | None = Field(default=None, ge=0.25, le=0.95)
+    detection_strong_confidence_threshold: float | None = Field(default=None, ge=0.50, le=0.99)
     detection_candidate_collection_threshold: float | None = Field(default=None, ge=0.0, le=1.0)
     detection_filtering_mode: Literal["two_stage_collect", "strict_inference"] | None = None
     classification_min_confidence: float | None = Field(default=None, ge=0.0, le=1.0)

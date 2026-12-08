@@ -37,7 +37,8 @@ const FALLBACK_DEFAULTS: ProcessSurveyPayload = {
   annotated_video_timing_mode: "source_duration",
   annotated_video_segment_frames: 10,
   logical_merge_only: false,
-  detection_confidence_threshold: 0.6,
+  detection_confidence_threshold: 0.5,
+  detection_strong_confidence_threshold: 0.7,
   detection_candidate_collection_threshold: 0.25,
   detection_filtering_mode: "two_stage_collect",
   classification_confidence_threshold: 0.6,
@@ -116,7 +117,8 @@ export function ProcessingConfigPanel({
           annotated_video_resolution: rc.annotated_video_resolution ?? "720p",
           annotated_video_timing_mode: rc.annotated_video_timing_mode ?? "source_duration",
           logical_merge_only: Boolean(rc.logical_merge_only),
-          detection_confidence_threshold: rc.detection_confidence_threshold ?? 0.6,
+          detection_confidence_threshold: rc.detection_confidence_threshold ?? 0.5,
+          detection_strong_confidence_threshold: rc.detection_strong_confidence_threshold ?? 0.7,
           detection_candidate_collection_threshold: rc.detection_candidate_collection_threshold ?? 0.25,
           detection_filtering_mode: rc.detection_filtering_mode ?? "two_stage_collect",
           tracker_low_conf_threshold: rc.tracker_existing_track_support_threshold ?? 0.35,
@@ -174,7 +176,7 @@ export function ProcessingConfigPanel({
   ]);
 
   const triggerRun = (mode: "prepare_only" | "detect_only" | "full") => {
-    const detConf = config.detection_confidence_threshold ?? 0.6;
+    const detConf = config.detection_confidence_threshold ?? 0.5;
     const clsConf = config.classification_confidence_threshold ?? 0.6;
     if (!Number.isFinite(detConf) || detConf < 0.25 || detConf > 0.95) {
       setValidationError("Detection confidence threshold must be between 25% (0.25) and 95% (0.95).");
@@ -361,7 +363,7 @@ export function ProcessingConfigPanel({
                     step="0.05"
                     min={0.25}
                     max={0.95}
-                    value={config.detection_confidence_threshold ?? 0.6}
+                    value={config.detection_confidence_threshold ?? 0.5}
                     onChange={(e) =>
                       setConfig({ ...config, detection_confidence_threshold: Number(e.target.value) })
                     }
@@ -513,7 +515,7 @@ export function ProcessingConfigPanel({
             <label className="mb-1 block text-xs font-medium">
               Detection Confidence Threshold{" "}
               <span className="font-mono text-[11px] text-primary">
-                ({Math.round((config.detection_confidence_threshold ?? 0.6) * 100)}% / {(config.detection_confidence_threshold ?? 0.6).toFixed(2)})
+                ({Math.round((config.detection_confidence_threshold ?? 0.5) * 100)}% / {(config.detection_confidence_threshold ?? 0.5).toFixed(2)})
               </span>
             </label>
             <div className="flex gap-1.5">
@@ -522,11 +524,11 @@ export function ProcessingConfigPanel({
                 step="0.05"
                 min={0.25}
                 max={0.95}
-                value={config.detection_confidence_threshold ?? 0.6}
+                value={config.detection_confidence_threshold ?? 0.5}
                 onChange={(e) =>
                   setConfig({ ...config, detection_confidence_threshold: Number(e.target.value) })
                 }
-                title="Detection acceptance confidence threshold (0.25–0.95, default 0.60)"
+                title="Normal detection inference / acceptance threshold (0.25–0.95, experimental default 0.50)"
                 className="w-1/2 rounded-md border bg-background px-2 py-1.5 text-xs"
               />
               <input
@@ -809,9 +811,23 @@ export function ProcessingConfigPanel({
                   }
                   className="w-full rounded border bg-background px-2 py-1 text-xs"
                 >
-                  <option value="two_stage_collect">Two-Stage (Collect 0.25 + Support &ge;0.35)</option>
-                  <option value="strict_inference">Strict Inference Threshold Only</option>
+                  <option value="two_stage_collect">Strategy B: Two-Stage (Collect 0.25 + Support &ge;0.35)</option>
+                  <option value="strict_inference">Strategy A: Strict Inference Threshold Only</option>
                 </select>
+              </div>
+              <div>
+                <label className="mb-1 block text-[11px] font-medium">Strong Tier Min (Experimental)</label>
+                <input
+                  type="number"
+                  min={0.5}
+                  max={0.99}
+                  step="0.05"
+                  value={config.detection_strong_confidence_threshold ?? 0.7}
+                  onChange={(e) =>
+                    setConfig({ ...config, detection_strong_confidence_threshold: Number(e.target.value) })
+                  }
+                  className="w-full rounded border bg-background px-2 py-1 text-xs"
+                />
               </div>
               <div>
                 <label className="mb-1 block text-[11px] font-medium">Existing Track Support Min</label>

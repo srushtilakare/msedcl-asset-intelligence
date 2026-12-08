@@ -354,6 +354,7 @@ export interface ProcessSurveyPayload {
   annotated_video_segment_frames?: number | null;
   logical_merge_only: boolean;
   detection_confidence_threshold?: number;
+  detection_strong_confidence_threshold?: number;
   detection_candidate_collection_threshold?: number;
   detection_filtering_mode?: "two_stage_collect" | "strict_inference";
   classification_confidence_threshold?: number;
@@ -790,6 +791,7 @@ export interface SystemSettingsResponse {
     session_max_spatial_gap_meters: number;
     sync_tolerance_ms: number;
     detection_confidence_threshold: number;
+    detection_strong_confidence_threshold?: number;
     detection_candidate_collection_threshold?: number;
     detection_filtering_mode?: "two_stage_collect" | "strict_inference";
     tracker_existing_track_support_threshold?: number;

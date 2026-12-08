@@ -29,6 +29,7 @@ def resolve_asset_grouping_config(
     retain_unconfirmed: bool | None = None,
     cross_clip_max_gap_seconds: float | None = None,
     acceptance_threshold: float | None = None,
+    strong_threshold: float | None = None,
 ) -> dict[str, Any]:
     """Resolve and validate Phase 4C conflict-safe asset grouping settings."""
     # Hard identity conflict protection is enforced unconditionally even when experimental merging is disabled.
@@ -66,7 +67,12 @@ def resolve_asset_grouping_config(
     eff_accept = float(
         acceptance_threshold
         if acceptance_threshold is not None
-        else getattr(settings, "detection_confidence_threshold", 0.60)
+        else getattr(settings, "detection_confidence_threshold", 0.50)
+    )
+    eff_strong = float(
+        strong_threshold
+        if strong_threshold is not None
+        else getattr(settings, "detection_strong_confidence_threshold", 0.70)
     )
 
     if eff_min_ev < 1:
@@ -87,6 +93,7 @@ def resolve_asset_grouping_config(
         "retain_unconfirmed": eff_retain,
         "cross_clip_max_gap_seconds": round(eff_gap_s, 3),
         "acceptance_threshold": round(eff_accept, 4),
+        "strong_threshold": round(eff_strong, 4),
         "experimental_defaults_note": (
             f"Conflict-safe group auto-merge enabled={eff_auto_merge}; hard identity conflict "
             "and meaningful-evidence guards remain enforced in all modes."
@@ -149,10 +156,15 @@ class PhysicalPoleAsset:
     top_view_observation_refs: list[dict[str, Any]] = field(default_factory=list)
     track_init_confidence: float = 0.0
     max_detection_confidence: float = 0.0
+    median_detection_confidence: float = 0.0
     mean_detection_confidence: float = 0.0
     selected_image_detection_confidence: float | None = None
     supporting_observation_count: int = 0
     accepted_observation_count: int = 0
+    strong_observation_count: int = 0
+    moderate_observation_count: int = 0
+    weak_observation_count: int = 0
+    confidence_tier: str = "moderate_candidate"
     acceptance_reason: str = ""
     association_outcome: str = "uncertain_requires_review"
 
@@ -179,6 +191,7 @@ class PhysicalPoleAsset:
             "review_reasons": list(self.review_reasons),
             "track_init_confidence": round(float(self.track_init_confidence), 4),
             "max_detection_confidence": round(float(self.max_detection_confidence), 4),
+            "median_detection_confidence": round(float(self.median_detection_confidence), 4),
             "mean_detection_confidence": round(float(self.mean_detection_confidence), 4),
             "selected_image_detection_confidence": (
                 round(float(self.selected_image_detection_confidence), 4)
@@ -187,6 +200,10 @@ class PhysicalPoleAsset:
             ),
             "supporting_observation_count": int(self.supporting_observation_count),
             "accepted_observation_count": int(self.accepted_observation_count),
+            "strong_observation_count": int(self.strong_observation_count),
+            "moderate_observation_count": int(self.moderate_observation_count),
+            "weak_observation_count": int(self.weak_observation_count),
+            "confidence_tier": self.confidence_tier,
             "acceptance_reason": self.acceptance_reason,
             "has_full_view_evidence": self.has_full_view_evidence,
             "has_top_view_evidence": self.has_top_view_evidence,
@@ -779,23 +796,34 @@ def group_physical_pole_assets(
             compat_status = "ambiguous_requires_review"
             assoc_outcome = "uncertain_requires_review"
 
-        accept_thresh = float(eff_cfg.get("acceptance_threshold", getattr(settings, "detection_confidence_threshold", 0.60)))
+        accept_thresh = float(eff_cfg.get("acceptance_threshold", getattr(settings, "detection_confidence_threshold", 0.50)))
+        strong_thresh = float(eff_cfg.get("strong_threshold", getattr(settings, "detection_strong_confidence_threshold", 0.70)))
         real_obs = [
             o for o in unique_obs if not bool((o.telemetry or {}).get("interpolated_box", False))
         ] or unique_obs
         det_confs = [float(o.detection_confidence) for o in real_obs]
         max_det_conf = max(det_confs) if det_confs else 0.0
+        median_det_conf = float(np.median(det_confs)) if det_confs else 0.0
         mean_det_conf = (sum(det_confs) / len(det_confs)) if det_confs else 0.0
         init_obs = real_obs[0] if real_obs else None
         init_conf = float(init_obs.detection_confidence) if init_obs is not None else 0.0
         accepted_obs_cnt = sum(1 for c in det_confs if c >= accept_thresh)
+        strong_obs_cnt = sum(1 for c in det_confs if c >= strong_thresh)
+        moderate_obs_cnt = sum(1 for c in det_confs if accept_thresh <= c < strong_thresh)
+        weak_obs_cnt = sum(1 for c in det_confs if c < accept_thresh)
+        if max_det_conf >= strong_thresh:
+            asset_conf_tier = "strong_candidate"
+        elif max_det_conf >= accept_thresh:
+            asset_conf_tier = "moderate_candidate"
+        else:
+            asset_conf_tier = "weak_candidate"
         if accepted_obs_cnt >= 1 and len(real_obs) >= 2:
             acc_reason = (
                 f"Accepted track ({accepted_obs_cnt}/{len(real_obs)} real observations >= {accept_thresh:.2f}, "
-                f"max={max_det_conf:.3f}, tracks={len(track_ids)})"
+                f"tier={asset_conf_tier}, max={max_det_conf:.3f}, median={median_det_conf:.3f}, tracks={len(track_ids)})"
             )
         elif accepted_obs_cnt >= 1:
-            acc_reason = f"Single accepted observation >= {accept_thresh:.2f} (max={max_det_conf:.3f})"
+            acc_reason = f"Single accepted observation >= {accept_thresh:.2f} (tier={asset_conf_tier}, max={max_det_conf:.3f})"
         else:
             acc_reason = f"Below acceptance threshold {accept_thresh:.2f} (max={max_det_conf:.3f})"
 
@@ -812,8 +840,13 @@ def group_physical_pole_assets(
                     "tracklet_count": len(track_ids),
                     "observation_count": len(unique_obs),
                     "accepted_observation_count": accepted_obs_cnt,
+                    "strong_observation_count": strong_obs_cnt,
+                    "moderate_observation_count": moderate_obs_cnt,
+                    "weak_observation_count": weak_obs_cnt,
+                    "confidence_tier": asset_conf_tier,
                     "track_init_confidence": round(init_conf, 4),
                     "max_detection_confidence": round(max_det_conf, 4),
+                    "median_detection_confidence": round(median_det_conf, 4),
                     "mean_detection_confidence": round(mean_det_conf, 4),
                     "acceptance_reason": acc_reason,
                     "association_outcome": assoc_outcome,
@@ -842,10 +875,15 @@ def group_physical_pole_assets(
                 top_view_observation_refs=top_refs,
                 track_init_confidence=init_conf,
                 max_detection_confidence=max_det_conf,
+                median_detection_confidence=median_det_conf,
                 mean_detection_confidence=mean_det_conf,
                 selected_image_detection_confidence=max_det_conf,
                 supporting_observation_count=len(real_obs),
                 accepted_observation_count=accepted_obs_cnt,
+                strong_observation_count=strong_obs_cnt,
+                moderate_observation_count=moderate_obs_cnt,
+                weak_observation_count=weak_obs_cnt,
+                confidence_tier=asset_conf_tier,
                 acceptance_reason=acc_reason,
                 association_outcome=assoc_outcome,
             )

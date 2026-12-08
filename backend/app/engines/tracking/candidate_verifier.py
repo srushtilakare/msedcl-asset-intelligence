@@ -46,6 +46,7 @@ def resolve_candidate_verification_config(
     *,
     enabled: bool | None = None,
     min_det_confidence: float | None = None,
+    strong_det_confidence: float | None = None,
     low_conf_threshold: float | None = None,
     wide_horizontal_aspect_threshold: float | None = None,
     suspicion_score_threshold: float | None = None,
@@ -59,7 +60,18 @@ def resolve_candidate_verification_config(
     eff_min_det = float(
         min_det_confidence
         if min_det_confidence is not None
-        else cfg.get("verification_min_det_confidence", getattr(settings, "verification_min_det_confidence", 0.60))
+        else cfg.get(
+            "verification_min_det_confidence",
+            cfg.get("detection_confidence_threshold", getattr(settings, "verification_min_det_confidence", 0.50)),
+        )
+    )
+    eff_strong_det = float(
+        strong_det_confidence
+        if strong_det_confidence is not None
+        else cfg.get(
+            "verification_strong_det_confidence",
+            cfg.get("detection_strong_confidence_threshold", getattr(settings, "detection_strong_confidence_threshold", 0.70)),
+        )
     )
     eff_low_det = float(
         low_conf_threshold
@@ -79,6 +91,7 @@ def resolve_candidate_verification_config(
     return {
         "enabled": eff_enabled,
         "min_det_confidence": round(eff_min_det, 4),
+        "strong_det_confidence": round(eff_strong_det, 4),
         "low_conf_threshold": round(eff_low_det, 4),
         "wide_horizontal_aspect_threshold": round(eff_wide_wh, 4),
         "suspicion_score_threshold": round(eff_susp_thresh, 4),
@@ -298,32 +311,69 @@ def verify_physical_pole_candidate(
     cfg = resolve_candidate_verification_config(config)
     low_dec = str(manual_review_decision or "").strip().lower()
 
-    # Strictly filter to actual detector observations (exclude any synthetic interpolated entries)
+    # Strictly filter to actual detector observations (exclude synthetic interpolated boxes)
+    # and deduplicate same-frame observations so same-frame overlaps never inflate temporal support.
     real_obs: list[TrackObservation] = [
         o for o in asset.observations
         if not bool((o.telemetry or {}).get("interpolated_box", False))
         and float(o.detection_confidence) > 0.0
     ]
     obs_for_stats = real_obs or list(asset.observations)
-    confs = sorted(float(o.detection_confidence) for o in obs_for_stats)
-    obs_count = len(real_obs)
-    max_conf = max(confs) if confs else 0.0
-    mean_conf = (sum(confs) / len(confs)) if confs else 0.0
-    min_conf = min(confs) if confs else 0.0
-    high_conf_count = sum(1 for c in confs if c >= 0.45)
+    by_frame: dict[tuple[int, int], TrackObservation] = {}
+    for o in obs_for_stats:
+        fkey = (int(getattr(o, "source_clip_index", 1)), int(o.frame_index))
+        prev_o = by_frame.get(fkey)
+        if prev_o is None or float(o.detection_confidence) > float(prev_o.detection_confidence):
+            by_frame[fkey] = o
+    indep_obs = sorted(by_frame.values(), key=lambda o: (o.frame_index, o.timestamp_ms))
+    indep_confs = sorted(float(o.detection_confidence) for o in indep_obs)
 
-    ts_list = [float(o.timestamp_ms) for o in obs_for_stats]
+    confs = sorted(float(o.detection_confidence) for o in obs_for_stats)
+    obs_count = len(indep_obs) if real_obs else 0
+    raw_obs_count = len(real_obs)
+    max_conf = max(indep_confs) if indep_confs else 0.0
+    median_conf = float(np.median(indep_confs)) if indep_confs else 0.0
+    mean_conf = (sum(indep_confs) / len(indep_confs)) if indep_confs else 0.0
+    min_conf = min(indep_confs) if indep_confs else 0.0
+    eff_accept_c = float(cfg["min_det_confidence"])
+    eff_strong_c = float(cfg.get("strong_det_confidence", 0.70))
+    obs_ge_0_50 = sum(1 for c in indep_confs if c >= 0.50)
+    obs_ge_0_70 = sum(1 for c in indep_confs if c >= 0.70)
+    obs_ge_accept = sum(1 for c in indep_confs if c >= eff_accept_c)
+
+    ts_list = [float(o.timestamp_ms) for o in indep_obs]
     dur_ms = (max(ts_list) - min(ts_list)) if len(ts_list) >= 2 else 0.0
 
-    # Nearby consecutive support: max gap between observations <= 1.5s
-    frames_sorted = sorted(obs_for_stats, key=lambda o: (o.frame_index, o.timestamp_ms))
-    max_gap_ms = max(
-        (frames_sorted[i + 1].timestamp_ms - frames_sorted[i].timestamp_ms for i in range(len(frames_sorted) - 1)),
-        default=0.0,
-    )
+    # Nearby consecutive support across distinct frames
+    gaps_ms = [
+        max(0.0, indep_obs[i + 1].timestamp_ms - indep_obs[i].timestamp_ms)
+        for i in range(len(indep_obs) - 1)
+    ]
+    max_gap_ms = max(gaps_ms, default=0.0)
+    median_gap_ms = float(np.median(gaps_ms)) if gaps_ms else 0.0
 
-    best_obs = max(obs_for_stats, key=lambda o: float(o.detection_confidence)) if obs_for_stats else None
+    assoc_scores = [float(o.association_score) for o in indep_obs if getattr(o, "association_score", None) is not None]
+    mean_assoc_score = round(sum(assoc_scores) / len(assoc_scores), 4) if assoc_scores else None
+
+    best_obs = max(indep_obs, key=lambda o: float(o.detection_confidence)) if indep_obs else None
     rep_path = crop_image_path or (best_obs.crop_path if best_obs else None)
+
+    # Multi-frame appearance consistency (never cross-frame if crops are absent)
+    app_sims: list[float] = []
+    if rep_path and Path(rep_path).is_file() and len(indep_obs) >= 2:
+        partner_paths = [
+            o.crop_path
+            for o in indep_obs
+            if o is not best_obs and o.crop_path and Path(o.crop_path).is_file()
+        ]
+        if partner_paths:
+            sample_partners = [partner_paths[0]] + ([partner_paths[-1]] if len(partner_paths) > 1 else [])
+            for pp in sample_partners:
+                sim_r = compute_crop_pair_similarity(rep_path, pp)
+                if sim_r.get("available"):
+                    app_sims.append(float(sim_r["combined_visual_similarity"]))
+    mean_app_sim = round(sum(app_sims) / len(app_sims), 4) if app_sims else None
+    min_app_sim = round(min(app_sims), 4) if app_sims else None
 
     wh_ratios: list[float] = []
     min_area = float("inf")
@@ -382,6 +432,17 @@ def verify_physical_pole_candidate(
         flags.append("weak_peak_det_confidence")
         suspicion += 0.22
         reasons.append(f"Peak detector confidence is weak ({max_conf:.3f} < {cfg['min_det_confidence']:.2f}).")
+    elif max_conf < eff_strong_c:
+        flags.append("moderate_confidence_candidate_band")
+        # Never penalize heavily or auto-reject solely because confidence < 0.70
+        suspicion += 0.04
+        if mean_app_sim is not None and mean_app_sim < 0.50:
+            flags.append("low_temporal_appearance_consistency")
+            suspicion += 0.16
+            reasons.append(
+                f"Moderate detector confidence ({max_conf:.3f} in [{eff_accept_c:.2f}, {eff_strong_c:.2f})) "
+                f"with weak cross-frame crop appearance consistency ({mean_app_sim:.2f})."
+            )
 
     # Wide horizontal non-pole geometry cue (e.g. trucks / roadside vehicles / roofs; NOT semantic proof)
     wide_thresh = float(cfg["wide_horizontal_aspect_threshold"])
@@ -467,13 +528,30 @@ def verify_physical_pole_candidate(
     )
 
     temporal_ev = {
-        "actual_detector_observations": obs_count,
+        "actual_detector_observations": raw_obs_count,
+        "independent_temporal_observations": obs_count,
         "track_duration_ms": round(dur_ms, 1),
         "max_det_confidence": round(max_conf, 4),
+        "median_det_confidence": round(median_conf, 4),
         "mean_det_confidence": round(mean_conf, 4),
         "min_det_confidence": round(min_conf, 4),
-        "high_conf_observations_ge_0_45": high_conf_count,
+        "observations_ge_0_50": obs_ge_0_50,
+        "observations_ge_0_70": obs_ge_0_70,
+        "observations_ge_acceptance": obs_ge_accept,
         "max_inter_observation_gap_ms": round(max_gap_ms, 1),
+        "median_inter_observation_gap_ms": round(median_gap_ms, 1),
+        "mean_association_score": mean_assoc_score,
+        "appearance_consistency": {
+            "available": bool(app_sims),
+            "pairs_checked": len(app_sims),
+            "mean_combined_similarity": mean_app_sim,
+            "min_combined_similarity": min_app_sim,
+        },
+        "confidence_tier": (
+            "strong_candidate"
+            if max_conf >= eff_strong_c
+            else ("moderate_candidate" if max_conf >= eff_accept_c else "weak_candidate")
+        ),
     }
     geom_ev = {
         "best_bbox_width_px": round(best_bw, 1),
@@ -543,11 +621,16 @@ def verify_physical_pole_candidate(
         review_req = True
         if not reasons:
             reasons.append(f"Single observation below acceptance threshold (conf={max_conf:.3f}); requires human confirmation.")
-    elif obs_count <= 1 or flags:
+    elif obs_count <= 1:
         status = "requires_pole_verification"
         review_req = True
         if not reasons:
-            reasons.append("Single/uncertain observation requires human verification without auto-rejection.")
+            reasons.append("Single-observation candidate preserved for review without auto-rejection.")
+    elif [f for f in flags if f != "moderate_confidence_candidate_band"]:
+        status = "requires_pole_verification"
+        review_req = True
+        if not reasons:
+            reasons.append("Multi-observation candidate has heuristic cues requiring human verification.")
     else:
         status = "supported_pole_candidate"
         review_req = False
