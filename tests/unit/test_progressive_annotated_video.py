@@ -354,6 +354,20 @@ def test_end_to_end_progressive_video_api_and_reconstruction(tmp_path, monkeypat
             assert rec_r.status_code == 200
             assert rec_r.json()["reconstructed"] is True
             assert final_mp4.is_file() and det_mock.calls == 10
+
+            # Even if processing_report.json is absent (e.g. during Stage 2/4 before report write),
+            # reconstruction must infer the real sampled FPS from timestamps instead of falling back to 30 FPS!
+            rep_path = output_dir / survey_id / "processing_report.json"
+            rep_path.unlink()
+            final_mp4.unlink()
+            rec_r2 = client.post(
+                f"/api/v1/surveys/{survey_id}/annotated-video/reconstruct",
+                json={"resolution_preset": "720p", "timing_mode": "source_duration"},
+            )
+            assert rec_r2.status_code == 200
+            meta2 = rec_r2.json()["metadata"]
+            assert 8.0 <= float(meta2["effective_sampling_fps"]) <= 12.0
+            assert 0.8 <= float(meta2["duration_seconds"]) <= 1.2
     finally:
         app.dependency_overrides.pop(get_db, None)
         engine.dispose()

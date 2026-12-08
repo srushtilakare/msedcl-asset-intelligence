@@ -17,6 +17,7 @@ from backend.app.engines.export.excel_exporter import export_technical_excel_wor
 from backend.app.engines.export.gis_exporter import export_csv, export_geojson, export_json, export_kml
 from backend.app.engines.export.unified_schema import (
     VALID_WORKBOOK_CATEGORIES,
+    compute_category_column_coverage_report,
     export_unified_category_workbook,
     load_unified_excel_schema,
     map_asset_to_unified_row,
@@ -394,6 +395,27 @@ def generate_final_export_package(
         "schema_version": schema.get("version"),
         "schema_status": schema.get("schema_status"),
         "schema_column_count": len(expected_headers),
+        "coordinate_mapping": schema.get("coordinate_mapping") or {},
+        "column_coverage_summary": compute_category_column_coverage_report(
+            schema, sample_mapped_rows_by_category=routed_excel_rows
+        ),
+        "pole_type_unavailable_assets_count": sum(
+            1
+            for pe in provenance_entries
+            if pe.get("provenance_by_column", {}).get("pole_type") == "unavailable_blank"
+        ),
+        "pole_type_unavailable_reasons": sorted(
+            {
+                str(r.get("material_unavailable_reason"))
+                for r in included_rows
+                if r.get("material_unavailable_reason")
+            }
+        ),
+        "input_folder_metadata_missing_count": sum(
+            1
+            for pe in provenance_entries
+            if pe.get("provenance_by_column", {}).get("landmark") == "unavailable_blank"
+        ),
         "reference_files_inspected": schema.get("reference_files_inspected") or [],
         "missing_reference_files": schema.get("missing_reference_files") or [],
         "total_physical_asset_candidates": len(asset_rows),

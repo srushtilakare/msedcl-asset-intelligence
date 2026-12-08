@@ -296,7 +296,14 @@ def _concat_mp4_segments_lossless(
         ok, _meta, err = validate_mp4_with_ffprobe(tmp_out)
         if not ok:
             raise RuntimeError(f"Concatenated MP4 failed FFprobe validation: {err}")
-        os.replace(tmp_out, output_path)
+        for attempt in range(4):
+            try:
+                os.replace(tmp_out, output_path)
+                break
+            except PermissionError:
+                if attempt == 3:
+                    raise
+                time.sleep(0.25 * (attempt + 1))
         return output_path
     finally:
         if list_file.exists():
@@ -803,6 +810,27 @@ def inspect_survey_reconstruction_readiness(
     }
 
 
+def _estimate_sampled_fps_from_timestamps(
+    timestamps_ms: list[float],
+    sessions_count: int = 1,
+) -> float | None:
+    """Estimate actual sampling rate (FPS) from chronologically ordered sampled timestamps."""
+    if len(timestamps_ms) < 2:
+        return None
+    # Sum positive forward deltas within continuous streams; treat negative/large gaps as session splits
+    positive_deltas: list[float] = []
+    for i in range(1, len(timestamps_ms)):
+        dt = float(timestamps_ms[i]) - float(timestamps_ms[i - 1])
+        if 0.0 < dt <= 60_000.0:
+            positive_deltas.append(dt)
+    if not positive_deltas:
+        return None
+    total_span_s = sum(positive_deltas) / 1000.0
+    if total_span_s <= 0.1:
+        return None
+    return round(len(positive_deltas) / total_span_s, 4)
+
+
 def reconstruct_annotated_video_from_artifacts(
     survey_run_id: str,
     track_to_asset: dict[int, dict[str, Any]] | None = None,
@@ -812,6 +840,9 @@ def reconstruct_annotated_video_from_artifacts(
     outputs_root: Path | None = None,
     sample_interval_fallback: int = 1,
     segment_size_frames: int | None = None,
+    sampling_mode: str | None = None,
+    target_sampling_fps: float | None = None,
+    sample_interval: int | None = None,
 ) -> dict[str, Any]:
     """
     Reconstruct annotated_inference.mp4 from existing persisted detections, tracks,
@@ -835,9 +866,17 @@ def reconstruct_annotated_video_from_artifacts(
         rep_data = json.loads(rep_path.read_text(encoding="utf-8"))
 
     eff_cfg = rep_data.get("effective_config") or {}
-    sample_interval = int(rep_data.get("sample_interval") or eff_cfg.get("sample_interval") or sample_interval_fallback or 1)
-    sampling_mode = str(eff_cfg.get("sampling_mode") or "legacy_interval")
-    target_fps = eff_cfg.get("target_sampling_fps")
+    eff_sample_interval = int(
+        sample_interval
+        if sample_interval is not None
+        else (rep_data.get("sample_interval") or eff_cfg.get("sample_interval") or sample_interval_fallback or 1)
+    )
+    eff_sampling_mode = str(sampling_mode or eff_cfg.get("sampling_mode") or "legacy_interval")
+    eff_target_fps = (
+        target_sampling_fps
+        if target_sampling_fps is not None
+        else eff_cfg.get("target_sampling_fps")
+    )
     imgsz = eff_cfg.get("detection_image_size") or 1280
 
     # Determine output dims from first session clip
@@ -854,49 +893,10 @@ def reconstruct_annotated_video_from_artifacts(
         resolve_session_source_fps,
     )
 
-    source_fps = resolve_session_source_fps(first_sess)
-    timing = resolve_playback_timing(
-        sampling_mode=sampling_mode,
-        target_sampling_fps=float(target_fps) if target_fps is not None else None,
-        sample_interval=sample_interval,
-        source_fps=source_fps,
-        timing_mode=timing_mode,
-    )
-    out_w, out_h = resolve_output_dimensions(orig_w, orig_h, resolution_preset)
-
-    seg_dir = proc_dir / "annotated_segments"
-    if seg_dir.is_dir():
-        for old_seg in seg_dir.glob("segment_*.mp4"):
-            try:
-                old_seg.unlink()
-            except OSError:
-                pass
-
-    seg_frames = int(
-        segment_size_frames
-        if segment_size_frames is not None
-        else (eff_cfg.get("annotated_video_segment_frames") or 20)
-    )
-    sampling_label = (
-        f"{target_fps} FPS" if target_fps else (f"1/{sample_interval} frames")
-    )
-    writer = ProgressiveAnnotatedVideoWriter(
-        survey_run_id=survey_run_id,
-        segments_dir=seg_dir,
-        output_path=out_dir / "annotated_inference.mp4",
-        out_w=out_w,
-        out_h=out_h,
-        encoder_fps=timing["encoder_fps"],
-        frame_repeat=timing["frame_repeat"],
-        effective_sampling_fps=timing["effective_sampling_fps"],
-        preserves_source_duration=timing["preserves_source_duration"],
-        sampling_mode=sampling_mode,
-        sampling_label=sampling_label,
-        model_label=f"RT-DETR-X (@ {imgsz}px, Reconstructed)",
-        resolution_preset=resolution_preset,
-        segment_size_frames=seg_frames,
-    )
-
+    # Collect per-session detection records, frame mappings, and sampled indices up front
+    # so actual sampled timestamp spacing can verify/repair playback speed before encoding.
+    session_plans: list[dict[str, Any]] = []
+    all_sampled_timestamps_ms: list[float] = []
     for sess in sm.get("sessions") or []:
         sid = sess["session_id"]
         det_file = det_dir / f"{sid}_detections.jsonl"
@@ -919,24 +919,126 @@ def reconstruct_annotated_video_from_artifacts(
 
         sampled_file = det_dir / f"{sid}_sampled_frames.jsonl"
         if sampled_file.is_file():
-            sampled_indices = [
-                int(json.loads(line)["global_frame_index"])
+            sampled_entries = [
+                json.loads(line)
                 for line in sampled_file.read_text(encoding="utf-8").splitlines()
                 if line.strip()
             ]
+            sampled_indices = [int(e["global_frame_index"]) for e in sampled_entries]
+            for e in sampled_entries:
+                ts_val = e.get("timestamp_ms")
+                if ts_val is None:
+                    frec = fmap_by_idx.get(int(e["global_frame_index"]))
+                    ts_val = frec.get("global_pts_ms") if frec else None
+                if ts_val is not None:
+                    all_sampled_timestamps_ms.append(float(ts_val))
         else:
-            sampled_set = set(
+            sampled_set_init = set(
                 compute_sampled_indices_from_timestamps(
                     fmap_records,
-                    target_sampling_fps=float(target_fps) if target_fps is not None else None,
-                    sampling_mode=sampling_mode,
-                    sample_interval=sample_interval,
+                    target_sampling_fps=float(eff_target_fps) if eff_target_fps is not None else None,
+                    sampling_mode=eff_sampling_mode,
+                    sample_interval=eff_sample_interval,
                 )
             )
-            sampled_set.update(dets_by_frame.keys())
-            sampled_indices = sorted(sampled_set)
+            sampled_set_init.update(dets_by_frame.keys())
+            sampled_indices = sorted(sampled_set_init)
+            for gi in sampled_indices:
+                frec = fmap_by_idx.get(gi)
+                if frec and frec.get("global_pts_ms") is not None:
+                    all_sampled_timestamps_ms.append(float(frec["global_pts_ms"]))
 
-        sampled_set = set(sampled_indices)
+        session_plans.append(
+            {
+                "sess": sess,
+                "sid": sid,
+                "dets_by_frame": dets_by_frame,
+                "fmap_records": fmap_records,
+                "fmap_by_idx": fmap_by_idx,
+                "sampled_set": set(sampled_indices),
+            }
+        )
+
+    source_fps = resolve_session_source_fps(first_sess)
+    timing = resolve_playback_timing(
+        sampling_mode=eff_sampling_mode,
+        target_sampling_fps=float(eff_target_fps) if eff_target_fps is not None else None,
+        sample_interval=eff_sample_interval,
+        source_fps=source_fps,
+        timing_mode=timing_mode,
+    )
+
+    measured_fps = _estimate_sampled_fps_from_timestamps(
+        all_sampled_timestamps_ms, sessions_count=max(1, len(session_plans))
+    )
+    resolved_sampling_label = (
+        f"{eff_target_fps} FPS" if eff_target_fps else (f"1/{eff_sample_interval} frames")
+    )
+    if (
+        (timing_mode or "source_duration").lower() != "accelerated"
+        and measured_fps is not None
+        and measured_fps > 0.05
+    ):
+        cfg_fps = float(timing["effective_sampling_fps"] or 0.0)
+        # Detect missing/stale metadata fallback (e.g. legacy_interval 1/1 @ 59.94 FPS when actually sampled at 2 FPS)
+        # or adaptive/recovery frame additions where constant target FPS would skew real-time duration.
+        ratio_off = abs(cfg_fps - measured_fps) / max(0.05, measured_fps)
+        if ratio_off > 0.20:
+            timing = resolve_playback_timing(
+                sampling_mode="fixed_fps",
+                target_sampling_fps=measured_fps,
+                sample_interval=eff_sample_interval,
+                source_fps=source_fps,
+                timing_mode=timing_mode,
+            )
+            eff_sampling_mode = eff_sampling_mode if eff_target_fps else "measured_timestamp_fps"
+            resolved_sampling_label = f"{measured_fps:.2f} FPS (timestamp-matched)"
+
+    out_w, out_h = resolve_output_dimensions(orig_w, orig_h, resolution_preset)
+
+    seg_dir = proc_dir / "annotated_segments"
+    if seg_dir.is_dir():
+        for old_seg in seg_dir.glob("segment_*.mp4"):
+            try:
+                old_seg.unlink()
+            except OSError:
+                pass
+        old_partial = seg_dir / "partial_annotated_inference.mp4"
+        if old_partial.exists():
+            try:
+                old_partial.unlink()
+            except OSError:
+                pass
+
+    seg_frames = int(
+        segment_size_frames
+        if segment_size_frames is not None
+        else (eff_cfg.get("annotated_video_segment_frames") or 20)
+    )
+    writer = ProgressiveAnnotatedVideoWriter(
+        survey_run_id=survey_run_id,
+        segments_dir=seg_dir,
+        output_path=out_dir / "annotated_inference.mp4",
+        out_w=out_w,
+        out_h=out_h,
+        encoder_fps=timing["encoder_fps"],
+        frame_repeat=timing["frame_repeat"],
+        effective_sampling_fps=timing["effective_sampling_fps"],
+        preserves_source_duration=timing["preserves_source_duration"],
+        sampling_mode=eff_sampling_mode,
+        sampling_label=resolved_sampling_label,
+        model_label=f"RT-DETR-X (@ {imgsz}px, Reconstructed)",
+        resolution_preset=resolution_preset,
+        segment_size_frames=seg_frames,
+    )
+
+    for plan in session_plans:
+        sess = plan["sess"]
+        sid = plan["sid"]
+        dets_by_frame = plan["dets_by_frame"]
+        fmap_records = plan["fmap_records"]
+        fmap_by_idx = plan["fmap_by_idx"]
+        sampled_set = plan["sampled_set"]
 
         def _seek_and_read(cap_obj: cv2.VideoCapture, cur_pos: int, target_pos: int) -> tuple[np.ndarray | None, int]:
             if target_pos > cur_pos + 15:

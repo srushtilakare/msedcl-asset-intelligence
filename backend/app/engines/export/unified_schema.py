@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import math
+import re
 from pathlib import Path
 from typing import Any
 
@@ -88,15 +89,46 @@ def route_class_to_workbook_category(effective_class: str | None) -> str | None:
     return None
 
 
+def extract_input_folder_basename(source_folder: str | None) -> tuple[str | None, str | None]:
+    """
+    Extract the original selected input folder's basename across Windows and Linux paths.
+
+    Never uses full path, survey name, or generated processed/outputs folder names.
+    Returns `(basename_or_None, error_reason_or_None)`.
+    """
+    if source_folder is None:
+        return None, "missing_original_input_folder"
+    raw = str(source_folder).strip()
+    if not raw or raw.lower() in {"none", "null", "nan", "na", "n/a", "tbd", "unknown"}:
+        return None, "missing_original_input_folder"
+    trimmed = raw.rstrip("\\/")
+    if not trimmed or (len(trimmed) == 2 and trimmed[1] == ":"):
+        return None, "input_folder_has_no_basename"
+    parts = [p for p in re.split(r"[\\/]+", trimmed) if p]
+    if not parts:
+        return None, "input_folder_has_no_basename"
+    base = parts[-1].strip()
+    if not base or (len(base) == 2 and base[1] == ":"):
+        return None, "input_folder_has_no_basename"
+    cleaned = _clean_blank_string(base)
+    if cleaned is None:
+        return None, "input_folder_has_no_basename"
+    return str(cleaned), None
+
+
 def _clean_blank_string(val: Any) -> Any:
-    """Convert literal placeholder strings (`None`, `null`, `NaN`, `N/A`) to empty None."""
+    """Convert literal placeholder strings (`None`, `null`, `NaN`, `N/A`, `TBD`, `Unknown`) to empty None."""
     if val is None:
         return None
-    if isinstance(val, float) and (not math.isfinite(val)):
-        return None
+    if isinstance(val, bool):
+        return val
+    if isinstance(val, (int, float)):
+        if isinstance(val, float) and (not math.isfinite(val)):
+            return None
+        return val
     if isinstance(val, str):
         s = val.strip()
-        if not s or s.lower() in {"none", "null", "nan", "na"}:
+        if not s or s.lower() in {"none", "null", "nan", "na", "n/a", "tbd", "unknown"}:
             return None
         return sanitize_spreadsheet_text(s)
     return val
@@ -131,9 +163,30 @@ def map_asset_to_unified_row(
     has_coords = is_valid_coordinate(lat, lon)
     coord_status = str(asset_row.get("coordinate_status") or "unavailable").strip().lower()
 
-    # Normalized material strictly to PSC/RSJ when valid (never PSJ; blank when absent)
+    # Normalized material strictly to PSC/RSJ when valid & accepted (never PSJ; blank when absent/uncertain)
+    mat_verified = bool(asset_row.get("material_manually_verified"))
+    mat_status = str(asset_row.get("material_status") or "").strip().lower()
+    mat_conf = asset_row.get("material_confidence")
     raw_mat = asset_row.get("pole_material")
-    _, display_mat = normalize_pole_material_value(str(raw_mat) if raw_mat is not None else None)
+    if mat_verified:
+        _, display_mat = normalize_pole_material_value(str(raw_mat) if raw_mat is not None else None)
+    elif mat_status in {"unavailable", "failed", "uncertain"} or (
+        mat_conf is not None and float(mat_conf) < 0.50
+    ):
+        display_mat = None
+    else:
+        _, display_mat = normalize_pole_material_value(str(raw_mat) if raw_mat is not None else None)
+
+    coord_map = dict(schema.get("coordinate_mapping") or {})
+    x_source = str(coord_map.get("location_code_x") or "longitude").strip().lower()
+    y_source = str(coord_map.get("location_code_y") or "latitude").strip().lower()
+    coord_decimals = int(coord_map.get("decimal_places") or 8)
+
+    folder_base = _clean_blank_string(asset_row.get("input_folder_name"))
+    if folder_base is None and asset_row.get("source_folder") is not None:
+        folder_base, _ = extract_input_folder_basename(asset_row.get("source_folder"))
+
+    manual_overrides = dict(asset_row.get("manual_field_overrides") or {})
 
     voltage_level: str | None = None
     if workbook_category == "HT":
@@ -142,9 +195,18 @@ def map_asset_to_unified_row(
         elif eff_class == "33kv_pole":
             voltage_level = "33kV"
 
-    lat_val = round(float(lat), 8) if has_coords else None
-    lon_val = round(float(lon), 8) if has_coords else None
-    dgps_str = f"{lat_val:.8f}, {lon_val:.8f}" if (lat_val is not None and lon_val is not None) else None
+    lat_val = round(float(lat), coord_decimals) if has_coords else None
+    lon_val = round(float(lon), coord_decimals) if has_coords else None
+    dgps_str = (
+        f"{lat_val:.{coord_decimals}f}, {lon_val:.{coord_decimals}f}"
+        if (lat_val is not None and lon_val is not None)
+        else None
+    )
+    axis_lookup = {"latitude": lat_val, "longitude": lon_val}
+    loc_x_raw = axis_lookup.get(x_source)
+    loc_y_raw = axis_lookup.get(y_source)
+    loc_x_str = f"{loc_x_raw:.{coord_decimals}f}" if loc_x_raw is not None else None
+    loc_y_str = f"{loc_y_raw:.{coord_decimals}f}" if loc_y_raw is not None else None
 
     manual_reviewer = _clean_blank_string(asset_row.get("verification_by") or asset_row.get("reviewed_by"))
     manual_date = _clean_blank_string(asset_row.get("verification_date") or asset_row.get("reviewed_at"))
@@ -160,9 +222,42 @@ def map_asset_to_unified_row(
             provenance[hdr] = "blank_locked"
             continue
 
+        if hdr in manual_overrides:
+            ov = _clean_blank_string(manual_overrides[hdr])
+            values[hdr] = ov
+            provenance[hdr] = "manual_verified" if ov is not None else "unavailable_blank"
+            continue
+
         if hdr in blank_pending:
             values[hdr] = None
             provenance[hdr] = "unavailable_pending_blank"
+            continue
+
+        if hdr in {"landmark", "address"}:
+            man_val = _clean_blank_string(asset_row.get(hdr))
+            if man_val is not None and asset_row.get(f"{hdr}_manually_verified"):
+                values[hdr] = str(man_val)
+                provenance[hdr] = "manual_verified"
+            else:
+                values[hdr] = str(folder_base) if folder_base is not None else None
+                provenance[hdr] = "input_folder_metadata" if folder_base is not None else "unavailable_blank"
+            continue
+
+        is_image_source = str(asset_row.get("source_type") or "") == "geotagged_images"
+        coord_prov = (
+            "manual_verified"
+            if coord_status == "verified"
+            else ("image_metadata_exif_or_xmp" if is_image_source else "model_or_srt_estimate")
+        )
+
+        if hdr == "location_code_x":
+            values[hdr] = loc_x_str
+            provenance[hdr] = coord_prov if loc_x_str is not None else "unavailable_blank"
+            continue
+
+        if hdr == "location_code_y":
+            values[hdr] = loc_y_str
+            provenance[hdr] = coord_prov if loc_y_str is not None else "unavailable_blank"
             continue
 
         if hdr == "substation_code":
@@ -225,7 +320,7 @@ def map_asset_to_unified_row(
             if display_mat is not None:
                 provenance[hdr] = (
                     "manual_verified"
-                    if asset_row.get("material_manually_verified")
+                    if mat_verified
                     else "model_prediction"
                 )
             else:
@@ -254,17 +349,25 @@ def map_asset_to_unified_row(
 
         # Category-specific approved business defaults precede global defaults
         if hdr in cat_defaults:
-            values[hdr] = cat_defaults[hdr]
-            provenance[hdr] = (
-                "business_default_safety_reviewable" if hdr in safety_sensitive else "business_default"
-            )
+            raw_cat_val = _clean_blank_string(cat_defaults[hdr])
+            values[hdr] = raw_cat_val
+            if raw_cat_val is None:
+                provenance[hdr] = "unavailable_blank"
+            else:
+                provenance[hdr] = (
+                    "business_default_safety_reviewable" if hdr in safety_sensitive else "business_default"
+                )
             continue
 
         if hdr in global_defaults:
-            values[hdr] = global_defaults[hdr]
-            provenance[hdr] = (
-                "business_default_safety_reviewable" if hdr in safety_sensitive else "business_default"
-            )
+            raw_glob_val = _clean_blank_string(global_defaults[hdr])
+            values[hdr] = raw_glob_val
+            if raw_glob_val is None:
+                provenance[hdr] = "unavailable_blank"
+            else:
+                provenance[hdr] = (
+                    "business_default_safety_reviewable" if hdr in safety_sensitive else "business_default"
+                )
             continue
 
         # Unsupported optional field -> strictly genuine empty cell
@@ -272,6 +375,111 @@ def map_asset_to_unified_row(
         provenance[hdr] = "unavailable_blank"
 
     return values, provenance
+
+
+def compute_category_column_coverage_report(
+    schema: dict[str, Any] | None = None,
+    *,
+    sample_mapped_rows_by_category: dict[str, list[dict[str, Any]]] | None = None,
+) -> dict[str, Any]:
+    """
+    Partition all 115 unified schema columns into mutually exclusive configuration coverage buckets
+    per category (`HT`, `LT`, `DTC`, `HTLT`), without double counting.
+    """
+    sch = schema or load_unified_excel_schema()
+    columns = sch["columns"]
+    total_cols = len(columns)
+    blank_locked = set(sch.get("blank_locked_columns") or [])
+    blank_pending = set(sch.get("blank_pending_columns") or [])
+    global_defaults = sch.get("global_defaults") or {}
+    cat_defaults_all = sch.get("category_defaults") or {}
+
+    per_category: dict[str, Any] = {}
+    for cat in VALID_WORKBOOK_CATEGORIES:
+        cat_defaults = cat_defaults_all.get(cat) or {}
+        groups: dict[str, list[str]] = {
+            "business_defaults": [],
+            "survey_metadata": [],
+            "input_folder_metadata": [],
+            "gps_coordinates": [],
+            "ai_model_predictions": [],
+            "other_existing_rules": [],
+            "intentionally_blank": [],
+            "remaining_for_vlm_or_manual": [],
+        }
+        for col in columns:
+            hdr = str(col["header"])
+            if hdr in blank_locked or hdr in blank_pending:
+                groups["intentionally_blank"].append(hdr)
+            elif hdr in {"substation_code", "feeder_code"}:
+                groups["survey_metadata"].append(hdr)
+            elif hdr in {"landmark", "address"}:
+                groups["input_folder_metadata"].append(hdr)
+            elif hdr in {"latitude", "longitude", "location_code_x", "location_code_y", "dgps_coordinates"}:
+                groups["gps_coordinates"].append(hdr)
+            elif hdr == "pole_type":
+                groups["ai_model_predictions"].append(hdr)
+            elif hdr == "voltage_level":
+                # HT dynamically derives 11kV/33kV from classifier; LT/DTC/HTLT remain N/A blank
+                if cat == "HT":
+                    groups["ai_model_predictions"].append(hdr)
+                else:
+                    groups["intentionally_blank"].append(hdr)
+            elif hdr in {"drone_image_reference", "verification_by", "verification_date"}:
+                groups["other_existing_rules"].append(hdr)
+            elif hdr in cat_defaults and _clean_blank_string(cat_defaults[hdr]) is not None:
+                groups["business_defaults"].append(hdr)
+            elif hdr in global_defaults and _clean_blank_string(global_defaults[hdr]) is not None:
+                groups["business_defaults"].append(hdr)
+            elif cat == "HTLT" and hdr in {"pole_height", "clearance_from_ground", "surveyor_remarks", "guarding", "jumper_type", "crossing_details"}:
+                groups["intentionally_blank"].append(hdr)
+            elif (
+                (cat == "LT" and hdr in {"surveyor_remarks", "jumper_type"})
+                or (cat == "DTC" and hdr in {"surveyor_remarks", "crossing_details"})
+                or (cat == "HT" and hdr == "crossing_details")
+            ):
+                groups["intentionally_blank"].append(hdr)
+            else:
+                groups["remaining_for_vlm_or_manual"].append(hdr)
+
+        configured_populated_cols = (
+            len(groups["business_defaults"])
+            + len(groups["survey_metadata"])
+            + len(groups["input_folder_metadata"])
+            + len(groups["gps_coordinates"])
+            + len(groups["ai_model_predictions"])
+            + len(groups["other_existing_rules"])
+        )
+        runtime_non_empty_counts: dict[str, Any] | None = None
+        if sample_mapped_rows_by_category and sample_mapped_rows_by_category.get(cat):
+            s_rows = sample_mapped_rows_by_category[cat]
+            actual_non_empty = [
+                sum(1 for col in columns if _clean_blank_string(sr.get(str(col["header"]))) is not None)
+                for sr in s_rows
+            ]
+            mean_non_empty = round(sum(actual_non_empty) / len(actual_non_empty), 2)
+            runtime_non_empty_counts = {
+                "sample_row_count": len(s_rows),
+                "min_non_empty_columns": min(actual_non_empty),
+                "max_non_empty_columns": max(actual_non_empty),
+                "mean_non_empty_columns": mean_non_empty,
+                "actual_populated_percentage": round((mean_non_empty / float(total_cols)) * 100.0, 2),
+            }
+
+        per_category[cat] = {
+            "total_columns": total_cols,
+            "configured_populated_columns": configured_populated_cols,
+            "configured_blank_or_vlm_columns": total_cols - configured_populated_cols,
+            "configured_automation_percentage": round((configured_populated_cols / float(total_cols)) * 100.0, 2),
+            "group_counts": {k: len(v) for k, v in groups.items()},
+            "group_columns": groups,
+            "runtime_actual_coverage": runtime_non_empty_counts,
+        }
+
+    return {
+        "total_columns": total_cols,
+        "categories": per_category,
+    }
 
 
 def export_unified_category_workbook(
@@ -320,6 +528,8 @@ def export_unified_category_workbook(
             cell = ws.cell(row=row_idx, column=col_idx)
             if val is None:
                 cell.value = None
+            elif col_def.get("data_type") == "int":
+                cell.value = int(round(float(val)))
             elif col_def.get("data_type") == "float":
                 cell.value = float(val)
             else:

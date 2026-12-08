@@ -1048,9 +1048,13 @@ def build_asset_export_rows(db: Session, survey_run_id: str) -> list[dict[str, A
     ctx = get_survey_context(db, survey_run_id)
     if ctx is None:
         raise ValueError(f"SurveyRun not found: {survey_run_id}")
+    run = ctx["survey_run"]
     sub = ctx["substation"]
     feeder = ctx["feeder"]
     ws = ctx["workspace"]
+    from backend.app.engines.export.unified_schema import extract_input_folder_basename
+
+    folder_basename, folder_err = extract_input_folder_basename(getattr(run, "source_folder", None))
 
     db_assets = db.scalars(
         select(PhysicalAsset)
@@ -1144,6 +1148,22 @@ def build_asset_export_rows(db: Session, survey_run_id: str) -> list[dict[str, A
             except Exception:
                 pass
 
+        mat_val: str | None = None
+        mat_reason: str | None = None
+        if mat_verified:
+            mat_val = a.pole_material
+        elif mat_attr is not None:
+            st = str(mat_attr.availability_status or "").strip().lower()
+            if st == "available" and mat_attr.predicted_value is not None:
+                mat_val = mat_attr.predicted_value
+            else:
+                mat_val = None
+                mat_reason = mat_attr.details or f"pole_material prediction {st or 'unavailable'}"
+        elif a.pole_material is not None:
+            mat_val = a.pole_material
+        else:
+            mat_reason = "Optional pole_material model weights unavailable; left blank for downstream VLM/manual review."
+
         rows.append(
             {
                 "asset_id": a.asset_code,
@@ -1153,11 +1173,20 @@ def build_asset_export_rows(db: Session, survey_run_id: str) -> list[dict[str, A
                 "feeder_code": feeder.code,
                 "network_type": ws.network_type,
                 "survey_run_id": survey_run_id,
+                "source_folder": getattr(run, "source_folder", None),
+                "input_folder_name": folder_basename,
+                "input_folder_error": folder_err,
                 "predicted_asset_class": a.predicted_class,
                 "detection_confidence": a.detection_confidence,
                 "classification_confidence": a.classification_confidence,
-                "pole_material": a.pole_material or (mat_attr.predicted_value if mat_attr else None),
-                "material_confidence": mat_attr.confidence if mat_attr else None,
+                "pole_material": mat_val,
+                "material_confidence": mat_attr.confidence if (mat_attr and mat_val is not None) else None,
+                "material_status": (
+                    "manual_verified"
+                    if mat_verified
+                    else (mat_attr.availability_status if mat_attr else ("available" if mat_val is not None else "unavailable"))
+                ),
+                "material_unavailable_reason": mat_reason,
                 "latitude": a.latitude,
                 "longitude": a.longitude,
                 "coordinate_method": a.coordinate_method,
@@ -1279,9 +1308,13 @@ def regenerate_exports_from_db(
         raise ValueError(f"SurveyRun not found: {survey_run_id}")
 
     run: SurveyRun = ctx["survey_run"]
+    run = ctx["survey_run"]
     sub = ctx["substation"]
     feeder = ctx["feeder"]
     ws = ctx["workspace"]
+    from backend.app.engines.export.unified_schema import extract_input_folder_basename
+
+    folder_basename, folder_err = extract_input_folder_basename(getattr(run, "source_folder", None))
 
     out_dir = (outputs_root or settings.output_dir) / survey_run_id
     out_dir.mkdir(parents=True, exist_ok=True)

@@ -2482,6 +2482,9 @@ class PipelineOrchestrator:
                             outputs_root=self.outputs_root,
                             sample_interval_fallback=eff_interval,
                             segment_size_frames=int(eff_cfg.get("annotated_video_segment_frames") or 10),
+                            sampling_mode=str(eff_cfg.get("sampling_mode") or sampling_mode),
+                            target_sampling_fps=eff_cfg.get("target_sampling_fps"),
+                            sample_interval=int(eff_cfg.get("sample_interval") or eff_interval),
                         )
                     with profiler.measure("database_operations_s"):
                         repo.save_export_artifact(
@@ -3399,7 +3402,7 @@ class PipelineOrchestrator:
             mat_info = (model_avail.get("models") or {}).get("pole_material") or {}
             mat_status = (
                 "available"
-                if mat_info.get("available")
+                if mat_info.get("status") == "available" or mat_info.get("available")
                 else ("missing_weights" if mat_info else "unavailable")
             )
             state["material_classification_status"] = mat_status
@@ -3524,6 +3527,9 @@ class PipelineOrchestrator:
                                 outputs_root=self.outputs_root,
                                 sample_interval_fallback=eff_interval,
                                 segment_size_frames=int(eff_cfg.get("annotated_video_segment_frames") or 10),
+                                sampling_mode=str(eff_cfg.get("sampling_mode") or "fixed_fps"),
+                                target_sampling_fps=eff_cfg.get("target_sampling_fps"),
+                                sample_interval=int(eff_cfg.get("sample_interval") or eff_interval),
                             )
                         state["annotated_video_meta"] = updated_meta
                         repo.save_export_artifact(

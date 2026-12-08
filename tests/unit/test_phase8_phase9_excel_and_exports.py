@@ -66,13 +66,14 @@ def test_unified_115_column_schema_validation_and_mapping_rules(tmp_path: Path):
     assert vals["id"] is None
     assert vals["nin"] is None
     assert vals["asset_id"] is None
-    assert vals["location_code_x"] is None
-    assert vals["location_code_y"] is None
+    assert vals["location_code_x"] == "75.86928399"
+    assert vals["location_code_y"] == "19.83721412"
     assert vals["altitude"] is None
     assert vals["DTC Code"] is None
     assert vals["pole_category"] == "HT"
     assert vals["voltage_level"] == "33kV"
-    assert vals["pole_height"] == "11m"
+    assert vals["pole_height"] == 11
+    assert vals["clearance_from_ground"] == 11
     assert vals["pole_type"] == "PSC"
     assert vals["dgps_coordinates"] == "19.83721412, 75.86928399"
     assert prov["pole_number_id"] == "blank_locked"

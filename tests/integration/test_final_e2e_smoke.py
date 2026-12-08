@@ -249,7 +249,10 @@ def test_final_end_to_end_synthetic_smoke(tmp_path: Path, monkeypatch):
         row_dict = {hdrs[i]: ws.cell(row=2, column=i + 1).value for i in range(len(hdrs))}
         assert row_dict["substation_code"] == "SMK01"
         assert row_dict["pole_category"] == "HTLT"
-        assert row_dict["pole_height"] == "15m"
+        assert row_dict["pole_height"] is None
+        assert row_dict["clearance_from_ground"] is None
+        assert row_dict["shared_double_supply"] == "Yes"
+        assert row_dict["guarding"] is None
         assert row_dict["pole_type"] == "PSC"
         assert row_dict["pole_number_id"] is None
         assert row_dict["id"] is None

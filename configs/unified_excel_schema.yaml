@@ -19,10 +19,22 @@ safety_sensitive_default_columns:
   - "guarding"
   - "anti_climbing_device"
   - "jumper_condition"
+  - "painting_condition"
+  - "insulator_condition"
+  - "clearance_from_ground"
   - "rust_corrosion_observed"
   - "damage_level"
   - "maintenance_required"
   - "safety_compliance_status"
+
+# Coordinate convention configuration for Location Code X / Y (no silent CRS transformation)
+coordinate_mapping:
+  location_code_x: "longitude"
+  location_code_y: "latitude"
+  decimal_places: 8
+  crs_conversion_applied: false
+  verification_status: "unverified_against_missing_reference_templates_configurable"
+  verification_note: "Reference templates (data info.xlsx, Bachat Bhawan_HT_pole_import.xlsx, Bachat Bhawan_LT_pole_import.xlsx) unavailable on local machine; Location Code X mapped to Longitude and Location Code Y mapped to Latitude as configured without CRS conversion."
 
 # Permanently blank business-key columns (never populated by internal asset_code / internal_asset_id)
 blank_locked_columns:
@@ -33,8 +45,6 @@ blank_locked_columns:
 
 # Pending / unsupported columns that must remain empty unless verified source values exist
 blank_pending_columns:
-  - "location_code_x"
-  - "location_code_y"
   - "altitude"
   - "DTC Code"
   - "previous_pole_id"
@@ -48,21 +58,24 @@ blank_pending_columns:
   - "dtc_master_name"
   - "dtc_master_display_name"
 
-# Approved global defaults supported by inspected data info.xlsx (strictly tagged as business_default provenance)
+# Approved global defaults shared across all 4 categories (strictly tagged as business_default provenance)
 global_defaults:
   scheme_name: "RDSS"
+  painted_pole_number: "Missing"
+  top_clamp_bracket: "Provided"
+  pole_number_marking: "Missing"
+  painting_condition: "Rusted"
+  insulator_condition: "OK"
   cross_arm_condition: "Rusted"
   shared: "No"
   pole_muffing: "No"
   pole_condition: "Rusted"
-  guarding: "No"
   ownership: "MSEDCL"
   area_classification: "Urban"
   foundation_type: "Natural"
   base_condition: "Intact"
   anti_climbing_device: "Not Provided"
   jumper_condition: "OK"
-  jumper_type: "Aluminium"
   qr_code_rfid_tag: "Not Attached"
   pole_condition_photo: "Captured"
   rust_corrosion_observed: "Yes"
@@ -76,7 +89,12 @@ category_defaults:
     pole_category: "HT"
     pole_application: "HT"
     line_type: "HT"
-    pole_height: "11m"
+    shared_double_supply: "No"
+    pole_height: 11
+    clearance_from_ground: 11
+    surveyor_remarks: "Good"
+    guarding: "No"
+    jumper_type: "Aluminium"
     earth: "No"
     earthing_provided: "No"
     neutral_provided: "No"
@@ -84,32 +102,40 @@ category_defaults:
     pole_category: "LT"
     pole_application: "LT"
     line_type: "LT"
-    pole_height: "9m"
+    shared_double_supply: "No"
+    pole_height: 8
+    clearance_from_ground: 8
+    guarding: "Yes"
+    crossing_details: "Road"
     earth: "Yes"
     earthing_provided: "Yes"
     neutral_provided: "Yes"
   DTC:
     pole_category: "DTC"
     pole_application: "DTC"
-    pole_height: "14m"
+    shared_double_supply: "No"
+    pole_height: 15
+    clearance_from_ground: 15
+    guarding: "No"
+    jumper_type: "Aluminium"
     transformer_mounted: "Yes"
     junction_box_fuse_set: "Yes"
   HTLT:
     pole_category: "HTLT"
     pole_application: "HTLT"
     line_type: "HTLT"
-    pole_height: "15m"
+    shared_double_supply: "Yes"
 
 columns:
   - { header: "substation_code", data_type: "text", source: "substation_code", width: 18, number_format: "@" }
   - { header: "feeder_code", data_type: "text", source: "feeder_code", width: 18, number_format: "@" }
   - { header: "latitude", data_type: "float", source: "latitude", width: 16, number_format: "0.00000000" }
   - { header: "longitude", data_type: "float", source: "longitude", width: 16, number_format: "0.00000000" }
-  - { header: "landmark", data_type: "text", width: 18 }
-  - { header: "address", data_type: "text", width: 22 }
+  - { header: "landmark", data_type: "text", source: "input_folder_basename", width: 18 }
+  - { header: "address", data_type: "text", source: "input_folder_basename", width: 22 }
   - { header: "remarks", data_type: "text", width: 24 }
-  - { header: "location_code_x", data_type: "text", width: 16 }
-  - { header: "location_code_y", data_type: "text", width: 16 }
+  - { header: "location_code_x", data_type: "text", source: "coordinate_mapping_x", width: 16 }
+  - { header: "location_code_y", data_type: "text", source: "coordinate_mapping_y", width: 16 }
   - { header: "previous_pole_id", data_type: "text", width: 18 }
   - { header: "painted_pole_number", data_type: "text", width: 20 }
   - { header: "scheme_code", data_type: "text", width: 16 }
@@ -143,7 +169,7 @@ columns:
   - { header: "tree_encroachment", data_type: "text", width: 18 }
   - { header: "no_of_circuits_initial", data_type: "text", width: 20 }
   - { header: "pole_type", data_type: "text", source: "pole_type", width: 14 }
-  - { header: "pole_height", data_type: "text", width: 14 }
+  - { header: "pole_height", data_type: "int", width: 14 }
   - { header: "shared", data_type: "text", width: 12 }
   - { header: "cable_line_placement", data_type: "text", width: 20 }
   - { header: "earth", data_type: "text", width: 12 }
@@ -189,7 +215,7 @@ columns:
   - { header: "qr_code_rfid_tag", data_type: "text", width: 18 }
   - { header: "gis_feature_id", data_type: "text", width: 16 }
   - { header: "lean_tilt_observed", data_type: "text", width: 18 }
-  - { header: "clearance_from_ground", data_type: "text", width: 22 }
+  - { header: "clearance_from_ground", data_type: "int", width: 22 }
   - { header: "clearance_from_building_road", data_type: "text", width: 26 }
   - { header: "nearby_tree_height", data_type: "text", width: 18 }
   - { header: "pole_condition_photo", data_type: "text", width: 20 }

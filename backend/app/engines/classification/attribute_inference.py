@@ -80,6 +80,22 @@ def infer_optional_attributes(
                         )
                     )
                     continue
+                if pred.confidence is not None and float(pred.confidence) < float(adapter.spec.confidence_threshold):
+                    results.append(
+                        AttributePredictionResult(
+                            attribute_name=attr_name,
+                            predicted_value=None,
+                            confidence=float(pred.confidence),
+                            model_name=adapter.spec.name,
+                            model_version=adapter.spec.model_version,
+                            availability_status="uncertain",
+                            details=(
+                                f"Uncertain pole_material prediction ({float(pred.confidence):.3f} < "
+                                f"{float(adapter.spec.confidence_threshold):.2f}); left blank for VLM/manual review."
+                            ),
+                        )
+                    )
+                    continue
                 pred.predicted_value = norm_val
                 if not pred.details:
                     pred.details = f"display_label={display_val}"
