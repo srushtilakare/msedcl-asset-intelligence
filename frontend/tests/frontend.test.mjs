@@ -73,6 +73,7 @@ test("All required App Router pages and modular components exist", () => {
     "components/processing/ProcessingMonitorPanel.tsx",
     "components/processing/LiveInferencePanel.tsx",
     "components/video/AnnotatedInferenceVideoCard.tsx",
+    "components/video/PlaybackSpeedControl.tsx",
     "components/video/VideoTelemetryPanel.tsx",
     "components/assets/AssetInventoryPanel.tsx",
     "components/review/GeolocationReviewPanel.tsx",
@@ -541,5 +542,28 @@ test("Geotagged pole image input mode UI components and API services integrate c
     assert.ok(capturedScanUrl.includes("image_processing_mode=original_scene_images"));
   } finally {
     globalThis.fetch = origFetch;
+  }
+});
+
+test("Video playback speed controls support slow, normal (1x), and fast speeds in both annotated and merged players", () => {
+  const speedControlSrc = fs.readFileSync(
+    path.join(FRONTEND_ROOT, "components/video/PlaybackSpeedControl.tsx"),
+    "utf8"
+  );
+  assert.ok(speedControlSrc.includes("[0.25, 0.5, 0.75, 1, 1.25, 1.5, 2]"));
+  assert.ok(speedControlSrc.includes("defaultPlaybackRate = speed"));
+  assert.ok(speedControlSrc.includes("playbackRate = speed"));
+
+  for (const rel of [
+    "components/video/AnnotatedInferenceVideoCard.tsx",
+    "components/video/VideoTelemetryPanel.tsx",
+  ]) {
+    const src = fs.readFileSync(path.join(FRONTEND_ROOT, rel), "utf8");
+    assert.ok(src.includes("PlaybackSpeedControl"), `${rel} missing PlaybackSpeedControl`);
+    assert.ok(src.includes("applyVideoPlaybackSpeed"), `${rel} missing applyVideoPlaybackSpeed`);
+    assert.ok(src.includes("onLoadedMetadata"), `${rel} missing onLoadedMetadata speed sync`);
+    assert.ok(src.includes("onCanPlay"), `${rel} missing onCanPlay speed sync`);
+    assert.ok(src.includes("onPlay"), `${rel} missing onPlay speed sync`);
+    assert.ok(src.includes("onRateChange"), `${rel} missing onRateChange sync`);
   }
 });

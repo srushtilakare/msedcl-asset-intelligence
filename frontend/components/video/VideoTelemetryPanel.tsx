@@ -7,6 +7,10 @@ import { Button } from "@/components/ui/button";
 import { StatusBadge } from "@/components/shared/StatusBadge";
 import { EmptyState } from "@/components/shared/EmptyState";
 import { AnnotatedInferenceVideoCard } from "@/components/video/AnnotatedInferenceVideoCard";
+import {
+  PlaybackSpeedControl,
+  applyVideoPlaybackSpeed,
+} from "@/components/video/PlaybackSpeedControl";
 import { processingService } from "@/services/processing-service";
 import type { RecordingSessionInfo, SessionManifestResponse } from "@/types";
 
@@ -19,8 +23,22 @@ export function VideoTelemetryPanel({ surveyId }: { surveyId: string }) {
   const [playbackSpeed, setPlaybackSpeed] = useState(1);
 
   const videoRef = useRef<HTMLVideoElement | null>(null);
+  const syncingSpeedRef = useRef<boolean>(false);
   const [syncedFrame, setSyncedFrame] = useState<Record<string, unknown> | null>(null);
   const lastLookupMsRef = useRef<number>(-9999);
+
+  const syncMergedSpeed = useCallback((el: HTMLVideoElement | null, spd: number) => {
+    if (!el) return;
+    syncingSpeedRef.current = true;
+    applyVideoPlaybackSpeed(el, spd);
+    window.setTimeout(() => {
+      syncingSpeedRef.current = false;
+    }, 0);
+  }, []);
+
+  useEffect(() => {
+    syncMergedSpeed(videoRef.current, playbackSpeed);
+  }, [playbackSpeed, selectedSessionId, usePreview, syncMergedSpeed]);
 
   // Master SRT paginated table
   const [teleRows, setTeleRows] = useState<Array<Record<string, unknown>>>([]);
@@ -228,22 +246,15 @@ export function VideoTelemetryPanel({ surveyId }: { surveyId: string }) {
                   : "HTTP Range streaming directly from authoritative video artifact."}
               </CardDescription>
             </div>
-            <div className="flex items-center gap-1.5">
-              <select
+            <div className="flex flex-wrap items-center gap-1.5">
+              <PlaybackSpeedControl
                 value={playbackSpeed}
-                onChange={(e) => {
-                  const spd = Number(e.target.value);
+                onChange={(spd) => {
                   setPlaybackSpeed(spd);
-                  if (videoRef.current) videoRef.current.playbackRate = spd;
+                  syncMergedSpeed(videoRef.current, spd);
                 }}
-                className="rounded border bg-background px-2 py-1 text-xs"
-                aria-label="Playback speed"
-              >
-                <option value={0.5}>0.5x</option>
-                <option value={1}>1x</option>
-                <option value={1.5}>1.5x</option>
-                <option value={2}>2x</option>
-              </select>
+                label="Merged Speed"
+              />
               {activeSession?.preview_video_available && (
                 <Button
                   size="xs"
@@ -270,8 +281,21 @@ export function VideoTelemetryPanel({ surveyId }: { surveyId: string }) {
                 ref={videoRef}
                 key={`${selectedSessionId}-${usePreview}`}
                 controls
+                playsInline
                 preload="metadata"
                 src={processingService.getSessionVideoUrl(surveyId, selectedSessionId, usePreview)}
+                onLoadedMetadata={(e) => syncMergedSpeed(e.currentTarget, playbackSpeed)}
+                onCanPlay={(e) => syncMergedSpeed(e.currentTarget, playbackSpeed)}
+                onPlay={(e) => syncMergedSpeed(e.currentTarget, playbackSpeed)}
+                onRateChange={(e) => {
+                  if (syncingSpeedRef.current) return;
+                  if (e.currentTarget.readyState >= 2) {
+                    const actualRate = Number(e.currentTarget.playbackRate);
+                    if (Number.isFinite(actualRate) && Math.abs(actualRate - playbackSpeed) > 0.001) {
+                      setPlaybackSpeed(actualRate);
+                    }
+                  }
+                }}
                 onTimeUpdate={(e) => {
                   const ms = e.currentTarget.currentTime * 1000.0;
                   void lookupAtTimeMs(ms);

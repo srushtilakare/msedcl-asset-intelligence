@@ -13,6 +13,10 @@ import {
 import { Card, CardContent, CardDescription, CardHeader, CardTitle } from "@/components/ui/card";
 import { Button } from "@/components/ui/button";
 import { StatusBadge } from "@/components/shared/StatusBadge";
+import {
+  PlaybackSpeedControl,
+  applyVideoPlaybackSpeed,
+} from "@/components/video/PlaybackSpeedControl";
 import { processingService } from "@/services/processing-service";
 import type { AnnotatedVideoStatusResponse } from "@/types";
 
@@ -41,6 +45,16 @@ export function AnnotatedInferenceVideoCard({
   const [error, setError] = useState<string | null>(null);
   const [message, setMessage] = useState<string | null>(null);
   const videoRef = useRef<HTMLVideoElement | null>(null);
+  const syncingSpeedRef = useRef<boolean>(false);
+
+  const syncVideoSpeed = useCallback((el: HTMLVideoElement | null, spd: number) => {
+    if (!el) return;
+    syncingSpeedRef.current = true;
+    applyVideoPlaybackSpeed(el, spd);
+    window.setTimeout(() => {
+      syncingSpeedRef.current = false;
+    }, 0);
+  }, []);
 
   const loadStatus = useCallback(async () => {
     try {
@@ -112,16 +126,6 @@ export function AnnotatedInferenceVideoCard({
     }
   };
 
-  if (loading && !statusData) {
-    return (
-      <Card>
-        <CardContent className="py-6 text-center text-xs text-muted-foreground">
-          Checking annotated inference video status...
-        </CardContent>
-      </Card>
-    );
-  }
-
   const finalMeta = statusData?.final_metadata;
   const segManifest = statusData?.segments_manifest;
   const segments = segManifest?.segments || [];
@@ -137,6 +141,27 @@ export function AnnotatedInferenceVideoCard({
         : partialAvail
           ? processingService.getAnnotatedVideoStreamUrl(surveyId, true, cacheBust)
           : null;
+
+  useEffect(() => {
+    syncVideoSpeed(videoRef.current, playbackSpeed);
+  }, [playbackSpeed, activeSrc, viewMode, selectedSegment, syncVideoSpeed]);
+
+  if (loading && !statusData) {
+    return (
+      <Card>
+        <CardContent className="py-6 text-center text-xs text-muted-foreground">
+          Checking annotated inference video status...
+        </CardContent>
+      </Card>
+    );
+  }
+
+  const speedAnomalyDetected = Boolean(
+    finalAvail &&
+      finalMeta &&
+      (finalMeta.preserves_source_duration === false ||
+        (finalMeta.sampling_mode === "legacy_interval" && Number(finalMeta.encoder_fps || 0) >= 15))
+  );
 
   const displayStatus = finalAvail
     ? "completed"
@@ -196,6 +221,18 @@ export function AnnotatedInferenceVideoCard({
               </Button>
             </a>
           )}
+          {(finalAvail || partialAvail) && readiness?.can_reconstruct && !activeJobRunning && (
+            <Button
+              size="xs"
+              variant={speedAnomalyDetected ? "default" : "outline"}
+              disabled={reconstructing}
+              onClick={() => void handleReconstruct()}
+              title="Rebuild annotated MP4 at normal 1x source duration without rerunning inference"
+            >
+              <Sparkles className="mr-1 h-3 w-3" />
+              {reconstructing ? "Rebuilding 1x..." : "Rebuild Normal Speed (1x)"}
+            </Button>
+          )}
           <Button size="xs" variant="outline" onClick={() => void handleRefreshStream()}>
             <RefreshCw className={`mr-1 h-3 w-3 ${activeJobRunning ? "animate-spin" : ""}`} />
             Refresh
@@ -212,6 +249,15 @@ export function AnnotatedInferenceVideoCard({
         {message && (
           <div className="rounded border border-emerald-200 bg-emerald-50 px-3 py-2 text-xs text-emerald-800">
             {message}
+          </div>
+        )}
+        {speedAnomalyDetected && (
+          <div className="flex flex-wrap items-center justify-between gap-2 rounded border border-amber-300 bg-amber-50 px-3 py-2 text-xs text-amber-900">
+            <span>
+              This annotated video was encoded at{" "}
+              <strong className="font-mono">{finalMeta?.encoder_fps} FPS</strong> ({finalMeta?.duration_seconds}s)
+              and plays faster than real time. Click <strong>Rebuild Normal Speed (1x)</strong> to normalize duration without rerunning inference.
+            </span>
           </div>
         )}
 
@@ -271,22 +317,15 @@ export function AnnotatedInferenceVideoCard({
               )}
             </div>
 
-            <div className="flex items-center gap-1.5">
-              <select
+            <div className="flex flex-wrap items-center gap-1.5">
+              <PlaybackSpeedControl
                 value={playbackSpeed}
-                onChange={(e) => {
-                  const spd = Number(e.target.value);
+                onChange={(spd) => {
                   setPlaybackSpeed(spd);
-                  if (videoRef.current) videoRef.current.playbackRate = spd;
+                  syncVideoSpeed(videoRef.current, spd);
                 }}
-                className="rounded border bg-background px-2 py-1 text-xs"
-                aria-label="Annotated video speed"
-              >
-                <option value={0.5}>0.5x</option>
-                <option value={1}>1x</option>
-                <option value={1.5}>1.5x</option>
-                <option value={2}>2x</option>
-              </select>
+                label="Annotated Speed"
+              />
               <Button type="button" size="xs" variant="outline" onClick={handleFullscreen}>
                 <Maximize2 className="mr-1 h-3 w-3" /> Fullscreen
               </Button>
@@ -304,8 +343,17 @@ export function AnnotatedInferenceVideoCard({
               playsInline
               preload="metadata"
               src={activeSrc}
-              onLoadedMetadata={() => {
-                if (videoRef.current) videoRef.current.playbackRate = playbackSpeed;
+              onLoadedMetadata={(e) => syncVideoSpeed(e.currentTarget, playbackSpeed)}
+              onCanPlay={(e) => syncVideoSpeed(e.currentTarget, playbackSpeed)}
+              onPlay={(e) => syncVideoSpeed(e.currentTarget, playbackSpeed)}
+              onRateChange={(e) => {
+                if (syncingSpeedRef.current) return;
+                if (e.currentTarget.readyState >= 2) {
+                  const actualRate = Number(e.currentTarget.playbackRate);
+                  if (Number.isFinite(actualRate) && Math.abs(actualRate - playbackSpeed) > 0.001) {
+                    setPlaybackSpeed(actualRate);
+                  }
+                }
               }}
               className={`${compact ? "max-h-96" : "aspect-video"} w-full rounded-md border bg-black`}
             />
