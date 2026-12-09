@@ -9,6 +9,7 @@ from __future__ import annotations
 
 import json
 import logging
+import shutil
 import time
 from datetime import datetime, timezone
 from pathlib import Path
@@ -39,6 +40,10 @@ from backend.app.engines.enhancement.enhancement_config import resolve_enhanceme
 from backend.app.engines.enhancement.enhancement_validator import validate_enhanced_candidate
 from backend.app.engines.enhancement.image_quality import assess_image_degradation
 from backend.app.engines.geolocation.pole_geolocation import GeolocationResult
+from backend.app.engines.input.dji_multi_view import (
+    associate_multi_view_dji_poles,
+    write_multi_view_reports,
+)
 from backend.app.engines.input.image_deduplicator import analyze_image_duplicates
 from backend.app.engines.input.image_metadata import (
     extract_image_metadata,
@@ -133,7 +138,7 @@ class ImagePipelineOrchestrator:
             or getattr(run, "image_processing_mode", None)
             or "individual_pole_images"
         )
-        if img_submode not in {"individual_pole_images", "original_scene_images"}:
+        if img_submode not in {"individual_pole_images", "original_scene_images", "multi_view_dji_images"}:
             img_submode = "individual_pole_images"
 
         recursive_scan = bool(
@@ -141,11 +146,14 @@ class ImagePipelineOrchestrator:
             if cfg.get("recursive_scan") is not None
             else getattr(run, "recursive_scan", True)
         )
+        dji_grouping_preview = bool(cfg.get("dji_grouping_preview_only", False))
         det_enabled = (
             bool(cfg["image_detection_enabled"])
             if cfg.get("image_detection_enabled") is not None
-            else (img_submode == "original_scene_images")
+            else (img_submode in {"original_scene_images", "multi_view_dji_images"})
         )
+        if dji_grouping_preview:
+            eff_mode = "prepare_only"
         gps_extract_enabled = (
             bool(cfg["image_gps_extraction_enabled"])
             if cfg.get("image_gps_extraction_enabled") is not None
@@ -194,6 +202,12 @@ class ImagePipelineOrchestrator:
         gps_conflict_m = float(cfg.get("image_gps_conflict_threshold_meters") or 5.0)
         dup_sim_thresh = float(cfg.get("image_duplicate_similarity_threshold") or 0.78)
         dup_gps_radius = float(cfg.get("image_duplicate_gps_radius_meters") or 12.0)
+        dji_pitch_min = float(cfg.get("dji_top_view_pitch_min") if cfg.get("dji_top_view_pitch_min") is not None else -90.5)
+        dji_pitch_max = float(cfg.get("dji_top_view_pitch_max") if cfg.get("dji_top_view_pitch_max") is not None else -85.0)
+        dji_max_time_gap = float(cfg["dji_association_max_time_gap_seconds"]) if cfg.get("dji_association_max_time_gap_seconds") is not None else None
+        dji_max_spatial_gap = float(cfg["dji_association_max_spatial_gap_meters"]) if cfg.get("dji_association_max_spatial_gap_meters") is not None else None
+        dji_session_gap = float(cfg.get("dji_session_gap_seconds") if cfg.get("dji_session_gap_seconds") is not None else 300.0)
+        dji_min_assoc_score = float(cfg.get("dji_min_group_association_score") if cfg.get("dji_min_group_association_score") is not None else 0.45)
 
         eff_cfg = {
             "input_type": "geotagged_images",
@@ -216,6 +230,13 @@ class ImagePipelineOrchestrator:
             "image_gps_conflict_threshold_meters": gps_conflict_m,
             "image_duplicate_similarity_threshold": dup_sim_thresh,
             "image_duplicate_gps_radius_meters": dup_gps_radius,
+            "dji_top_view_pitch_min": dji_pitch_min,
+            "dji_top_view_pitch_max": dji_pitch_max,
+            "dji_association_max_time_gap_seconds": dji_max_time_gap,
+            "dji_association_max_spatial_gap_meters": dji_max_spatial_gap,
+            "dji_session_gap_seconds": dji_session_gap,
+            "dji_min_group_association_score": dji_min_assoc_score,
+            "dji_grouping_preview_only": dji_grouping_preview,
             "enable_optional_attributes": (
                 bool(cfg["enable_optional_attributes"])
                 if cfg.get("enable_optional_attributes") is not None
@@ -263,7 +284,15 @@ class ImagePipelineOrchestrator:
             "processed_images": 0,
             "images_with_valid_coordinates": 0,
             "missing_gps_count": 0,
+            "images_with_dji_metadata": 0,
+            "top_view_candidates": 0,
+            "full_view_candidates": 0,
+            "proposed_pole_groups": 0,
+            "complete_groups": 0,
+            "incomplete_groups": 0,
+            "ambiguous_groups": 0,
             "duplicate_candidates": 0,
+            "resolved_physical_assets": 0,
             "classification_counts": {},
             "review_required_assets": 0,
             "processing_time_s": 0.0,
@@ -371,8 +400,10 @@ class ImagePipelineOrchestrator:
             with_gps = sum(1 for im in valid_imgs if im.get("has_valid_gps"))
             missing_gps = len(valid_imgs) - with_gps
             conflict_cnt = sum(1 for im in valid_imgs if im.get("gps_conflict"))
+            with_dji = sum(1 for im in valid_imgs if im.get("has_dji_metadata"))
             live_stats["images_with_valid_coordinates"] = with_gps
             live_stats["missing_gps_count"] = missing_gps
+            live_stats["images_with_dji_metadata"] = with_dji
             meta_report = {
                 "report_type": "image_metadata_extraction_report",
                 "gps_extraction_enabled": gps_extract_enabled,
@@ -458,9 +489,72 @@ class ImagePipelineOrchestrator:
             self._check_cancel(job.id)
             repo.update_job_status(self.db, job.id, status="running", current_stage="image_duplicate_check", progress_percent=45.0)
             repo.update_stage_result(self.db, job.id, "image_duplicate_check", status="running")
+            mv_res: dict[str, Any] | None = None
+            if img_submode == "multi_view_dji_images" and eff_mode == "prepare_only":
+                # Metadata + sequence grouping preview mode (no RT-DETR or ConvNeXt inference!)
+                mv_res = associate_multi_view_dji_poles(
+                    valid_imgs,
+                    det_adapter=None,
+                    top_view_pitch_min=dji_pitch_min,
+                    top_view_pitch_max=dji_pitch_max,
+                    max_time_gap_seconds=dji_max_time_gap,
+                    max_spatial_gap_meters=dji_max_spatial_gap,
+                    session_gap_seconds=dji_session_gap,
+                    min_group_association_score=dji_min_assoc_score,
+                    gps_conflict_threshold_meters=gps_conflict_m,
+                    duplicate_similarity_threshold=dup_sim_thresh,
+                )
+                groups = mv_res["groups"]
+                dup_rep = {
+                    "report_type": "image_duplicate_report",
+                    "enabled": True,
+                    "resolved_groups": len(groups),
+                    "exact_duplicates_consolidated": mv_res["summary"]["exact_duplicates_consolidated"],
+                    "possible_duplicate_pairs": mv_res["possible_duplicate_pairs"],
+                }
+                live_stats.update(
+                    {
+                        "top_view_candidates": mv_res["summary"]["top_view_candidates"],
+                        "full_view_candidates": mv_res["summary"]["full_view_candidates"],
+                        "proposed_pole_groups": mv_res["summary"]["proposed_pole_groups"],
+                        "complete_groups": mv_res["summary"]["complete_groups"],
+                        "incomplete_groups": mv_res["summary"]["incomplete_groups"],
+                        "ambiguous_groups": mv_res["summary"]["ambiguous_groups"],
+                        "duplicate_candidates": mv_res["summary"]["duplicate_candidates"] + mv_res["summary"]["exact_duplicates_consolidated"],
+                    }
+                )
+                written_mv = write_multi_view_reports(
+                    [reports_dir, out_reports_dir],
+                    mv_result=mv_res,
+                    summary_payload={"report_type": "image_processing_summary", "mode": "grouping_preview_only", **mv_res["summary"]},
+                )
+                repo.update_stage_result(
+                    self.db,
+                    job.id,
+                    "image_duplicate_check",
+                    status="completed",
+                    progress_percent=100.0,
+                    output_refs=written_mv,
+                    stats={**mv_res["summary"], "resolved_groups": len(groups)},
+                )
+                _publish_image_live("image_duplicate_check", 100.0)
+                repo.update_job_status(self.db, job.id, status="completed", current_stage="image_duplicate_check", progress_percent=100.0, mark_completed=True)
+                run.status = "prepared"
+                self.db.commit()
+                return {
+                    "survey_run_id": survey_run_id,
+                    "job_id": job.id,
+                    "status": "completed",
+                    "mode": "prepare_only",
+                    "input_type": "geotagged_images",
+                    "image_processing_mode": img_submode,
+                    "grouping_preview": mv_res["summary"],
+                    "windows_used": mv_res["windows"],
+                }
+
             dup_res = analyze_image_duplicates(
                 valid_imgs,
-                enabled=dup_check_enabled,
+                enabled=dup_check_enabled if img_submode != "multi_view_dji_images" else False,
                 similarity_threshold=dup_sim_thresh,
                 gps_proximity_meters=dup_gps_radius,
             )
@@ -502,7 +596,7 @@ class ImagePipelineOrchestrator:
                 availability = registry.check_availability()
                 if not availability.get("detect_only_ready"):
                     raise StageBlockedError(
-                        f"Scene detection mode requires pole_detector model weights; missing={availability.get('required_missing')}"
+                        f"Detection mode '{img_submode}' requires pole_detector model weights; missing={availability.get('required_missing')}"
                     )
                 det_adapter = registry.get_detector()
 
@@ -510,130 +604,135 @@ class ImagePipelineOrchestrator:
             det_events: list[dict[str, Any]] = []
             scene_multi_pole_warnings = 0
 
-            for gidx, grp in enumerate(groups, start=1):
-                self._check_cancel(job.id)
-                pri = grp["primary_image"]
-                upright_bgr, applied_ori = load_orientation_corrected_bgr(pri["file_path"])
-                img_h, img_w = upright_bgr.shape[:2]
-
-                if not det_enabled:
-                    # Individual pole image mode: treat supplied upright image as canonical full-pole observation
+            if img_submode == "multi_view_dji_images":
+                mv_res = associate_multi_view_dji_poles(
+                    valid_imgs,
+                    det_adapter=det_adapter,
+                    det_infer_thresh=det_infer_thresh,
+                    det_accept_thresh=det_accept_thresh,
+                    top_view_pitch_min=dji_pitch_min,
+                    top_view_pitch_max=dji_pitch_max,
+                    max_time_gap_seconds=dji_max_time_gap,
+                    max_spatial_gap_meters=dji_max_spatial_gap,
+                    session_gap_seconds=dji_session_gap,
+                    min_group_association_score=dji_min_assoc_score,
+                    gps_conflict_threshold_meters=gps_conflict_m,
+                    duplicate_similarity_threshold=dup_sim_thresh,
+                )
+                groups = mv_res["groups"]
+                live_stats.update(
+                    {
+                        "top_view_candidates": mv_res["summary"]["top_view_candidates"],
+                        "full_view_candidates": mv_res["summary"]["full_view_candidates"],
+                        "proposed_pole_groups": mv_res["summary"]["proposed_pole_groups"],
+                        "complete_groups": mv_res["summary"]["complete_groups"],
+                        "incomplete_groups": mv_res["summary"]["incomplete_groups"],
+                        "ambiguous_groups": mv_res["summary"]["ambiguous_groups"],
+                        "duplicate_candidates": mv_res["summary"]["duplicate_candidates"] + mv_res["summary"]["exact_duplicates_consolidated"],
+                    }
+                )
+                for gidx, grp in enumerate(groups, start=1):
+                    self._check_cancel(job.id)
+                    fv = grp.get("full_view")
+                    tv = grp.get("top_view")
+                    fr = grp.get("front_view")
+                    pri = fv or tv
+                    assert pri is not None
                     asset_code = f"POLE-{len(asset_candidates) + 1:04d}"
                     a_dir = assets_dir / asset_code
                     a_dir.mkdir(parents=True, exist_ok=True)
-                    canon_path = a_dir / "full_view.jpg"
-                    cv2.imwrite(str(canon_path), upright_bgr)
 
-                    verif_notes: list[str] = []
-                    verif_status = "requires_pole_verification" if grp["review_required"] else "individual_image_submitted"
-                    if verif_enabled:
-                        vcues = _inspect_crop_visual_cues(str(canon_path))
-                        if vcues.get("crop_available") and (vcues.get("width_px", 0) < 40 or vcues.get("height_px", 0) < 60):
-                            verif_notes.append("Low image resolution (<40x60px); verify pole visibility.")
+                    orig_fv_copy: Path | None = None
+                    top_copy: Path | None = None
+                    front_copy: Path | None = None
+                    if fv is not None:
+                        orig_fv_copy = a_dir / f"original_full_view{Path(fv['file_path']).suffix or '.jpg'}"
+                        shutil.copy2(fv["file_path"], orig_fv_copy)
+                    if tv is not None:
+                        top_copy = a_dir / f"top_view{Path(tv['file_path']).suffix or '.jpg'}"
+                        shutil.copy2(tv["file_path"], top_copy)
+                    if fr is not None:
+                        front_copy = a_dir / f"front_view{Path(fr['file_path']).suffix or '.jpg'}"
+                        shutil.copy2(fr["file_path"], front_copy)
+
+                    upright_bgr, applied_ori = load_orientation_corrected_bgr(pri["file_path"])
+                    bbox_info = grp["bbox_info"]
+                    bbox = bbox_info.get("bbox") or [0.0, 0.0, float(upright_bgr.shape[1]), float(upright_bgr.shape[0])]
+                    if fv is not None and bbox_info.get("selected_det") is not None:
+                        crop_bgr = crop_pole_region(upright_bgr, bbox, pad_ratio=0.05)
+                        mat_bgr = crop_pole_region(upright_bgr, bbox, pad_ratio=0.02)
                     else:
-                        vcues = {}
+                        crop_bgr = upright_bgr
+                        mat_bgr = upright_bgr
 
+                    cls_crop_path = a_dir / "classification_view.jpg"
+                    mat_crop_path = a_dir / "material_view.jpg"
+                    cv2.imwrite(str(cls_crop_path), crop_bgr)
+                    cv2.imwrite(str(mat_crop_path), mat_bgr)
+
+                    multi_n = int(bbox_info.get("multi_pole_count") or 0)
+                    if multi_n > 1:
+                        scene_multi_pole_warnings += 1
+                    verif_status = (
+                        "incomplete_missing_full_view"
+                        if fv is None
+                        else (
+                            "no_pole_detected_requires_review"
+                            if (det_enabled and multi_n == 0)
+                            else ("requires_pole_verification" if grp["review_required"] else "supported_pole_candidate")
+                        )
+                    )
                     asset_candidates.append(
                         {
                             "asset_code": asset_code,
                             "group": grp,
                             "primary_image": pri,
-                            "canonical_image_path": str(canon_path),
-                            "canonical_bgr": upright_bgr,
+                            "full_view_image": fv,
+                            "top_view_image": tv,
+                            "front_view_image": fr,
+                            "canonical_image_path": str(cls_crop_path),
+                            "original_full_view_copy_path": str(orig_fv_copy) if orig_fv_copy else None,
+                            "top_view_copy_path": str(top_copy) if top_copy else None,
+                            "front_view_copy_path": str(front_copy) if front_copy else None,
+                            "canonical_bgr": crop_bgr,
                             "applied_orientation": applied_ori,
-                            "bbox": [0.0, 0.0, float(img_w), float(img_h)],
-                            "detection_confidence": None,
-                            "detection_model_version": "not_applicable_bypassed",
-                            "multi_pole_scene_count": 1,
-                            "visual_cues": vcues,
-                            "verif_notes": verif_notes,
+                            "bbox": list(bbox),
+                            "detection_confidence": bbox_info.get("detection_confidence"),
+                            "detection_model_version": (
+                                f"{det_adapter.spec.name}:{det_adapter.spec.model_version}"
+                                if det_adapter is not None
+                                else "not_applicable_bypassed"
+                            ),
+                            "multi_pole_scene_count": max(1, multi_n) if fv else 1,
+                            "visual_cues": {"sharpness": compute_laplacian_sharpness(crop_bgr)},
+                            "verif_notes": [],
                             "verif_status": verif_status,
                         }
                     )
-                else:
-                    # Original scene image mode: run RT-DETR with 0.25 collection & 0.60 acceptance + dedup
-                    assert det_adapter is not None
-                    raw_preds = det_adapter.detect(
-                        upright_bgr,
-                        conf_threshold=det_infer_thresh,
-                    )
-                    recs: list[PoleDetectionRecord] = []
-                    for r_idx, rp in enumerate(raw_preds):
-                        if float(rp.confidence) < det_accept_thresh:
-                            continue
-                        x1, y1, x2, y2 = (float(v) for v in rp.bounding_box)
-                        recs.append(
-                            PoleDetectionRecord(
-                                detection_id=f"img_{gidx}_{r_idx}",
-                                frame_index=gidx,
-                                source_frame_index=gidx,
-                                timestamp_ms=float(gidx * 1000),
-                                playback_timestamp=pri.get("capture_timestamp") or f"img_{gidx:04d}",
-                                bounding_box=[x1, y1, x2, y2],
-                                detection_confidence=float(rp.confidence),
-                                detected_class=rp.class_name,
-                                source_video=pri["filename"],
-                                source_clip_index=1,
-                                image_width=img_w,
-                                image_height=img_h,
-                                crop_path=None,
-                            )
-                        )
-                    kept_dets, sup_ev = suppress_same_frame_duplicate_detections(recs, iou_threshold=0.50)
-                    det_events.append(
-                        {
-                            "filename": pri["filename"],
-                            "raw_predictions": len(raw_preds),
-                            "accepted_ge_threshold": len(recs),
-                            "suppressed_same_image_duplicates": len(sup_ev),
-                            "final_detections": len(kept_dets),
-                        }
-                    )
-                    if len(kept_dets) > 1:
-                        scene_multi_pole_warnings += 1
+                    live_stats["processed_images"] = gidx
+            else:
+                for gidx, grp in enumerate(groups, start=1):
+                    self._check_cancel(job.id)
+                    pri = grp["primary_image"]
+                    upright_bgr, applied_ori = load_orientation_corrected_bgr(pri["file_path"])
+                    img_h, img_w = upright_bgr.shape[:2]
 
-                    for det in kept_dets:
+                    if not det_enabled:
+                        # Individual pole image mode: treat supplied upright image as canonical full-pole observation
                         asset_code = f"POLE-{len(asset_candidates) + 1:04d}"
                         a_dir = assets_dir / asset_code
                         a_dir.mkdir(parents=True, exist_ok=True)
-                        crop_bgr = crop_pole_region(
-                            upright_bgr,
-                            det.bounding_box,
-                            pad_ratio=0.05,
-                        )
                         canon_path = a_dir / "full_view.jpg"
-                        cv2.imwrite(str(canon_path), crop_bgr)
+                        cv2.imwrite(str(canon_path), upright_bgr)
 
-                        verif_notes = []
-                        verif_status = "supported_pole_candidate"
+                        verif_notes: list[str] = []
+                        verif_status = "requires_pole_verification" if grp["review_required"] else "individual_image_submitted"
                         if verif_enabled:
-                            tmp_obs = TrackObservation(
-                                frame_index=gidx,
-                                source_frame_index=gidx,
-                                timestamp_ms=float(gidx * 1000),
-                                playback_timestamp=pri.get("capture_timestamp") or f"img_{gidx:04d}",
-                                bounding_box=list(det.bounding_box),
-                                detection_confidence=float(det.detection_confidence),
-                                detected_class=det.detected_class,
-                                source_video=pri["filename"],
-                                source_clip_index=1,
-                                image_width=img_w,
-                                image_height=img_h,
-                                crop_path=str(canon_path),
-                            )
-                            tmp_asset = PhysicalPoleAsset(
-                                asset_id=asset_code,
-                                supporting_track_ids=[],
-                                observations=[tmp_obs],
-                                association_status="single_observation",
-                            )
-                            vr = verify_physical_pole_candidate(
-                                tmp_asset,
-                                crop_image_path=str(canon_path),
-                                config={"verification_min_det_confidence": det_accept_thresh},
-                            )
-                            verif_status = vr.verification_status
-                            verif_notes.extend(vr.review_reasons)
+                            vcues = _inspect_crop_visual_cues(str(canon_path))
+                            if vcues.get("crop_available") and (vcues.get("width_px", 0) < 40 or vcues.get("height_px", 0) < 60):
+                                verif_notes.append("Low image resolution (<40x60px); verify pole visibility.")
+                        else:
+                            vcues = {}
 
                         asset_candidates.append(
                             {
@@ -641,21 +740,123 @@ class ImagePipelineOrchestrator:
                                 "group": grp,
                                 "primary_image": pri,
                                 "canonical_image_path": str(canon_path),
-                                "canonical_bgr": crop_bgr,
+                                "canonical_bgr": upright_bgr,
                                 "applied_orientation": applied_ori,
-                                "bbox": list(det.bounding_box),
-                                "detection_confidence": round(float(det.detection_confidence), 4),
-                                "detection_model_version": f"{det_adapter.spec.name}:{det_adapter.spec.model_version}",
-                                "multi_pole_scene_count": len(kept_dets),
-                                "visual_cues": {"sharpness": compute_laplacian_sharpness(crop_bgr)},
+                                "bbox": [0.0, 0.0, float(img_w), float(img_h)],
+                                "detection_confidence": None,
+                                "detection_model_version": "not_applicable_bypassed",
+                                "multi_pole_scene_count": 1,
+                                "visual_cues": vcues,
                                 "verif_notes": verif_notes,
                                 "verif_status": verif_status,
                             }
                         )
+                    else:
+                        # Original scene image mode: run RT-DETR with 0.25 collection & acceptance + dedup
+                        assert det_adapter is not None
+                        raw_preds = det_adapter.detect(
+                            upright_bgr,
+                            conf_threshold=det_infer_thresh,
+                        )
+                        recs: list[PoleDetectionRecord] = []
+                        for r_idx, rp in enumerate(raw_preds):
+                            if float(rp.confidence) < det_accept_thresh:
+                                continue
+                            x1, y1, x2, y2 = (float(v) for v in rp.bounding_box)
+                            recs.append(
+                                PoleDetectionRecord(
+                                    detection_id=f"img_{gidx}_{r_idx}",
+                                    frame_index=gidx,
+                                    source_frame_index=gidx,
+                                    timestamp_ms=float(gidx * 1000),
+                                    playback_timestamp=pri.get("capture_timestamp") or f"img_{gidx:04d}",
+                                    bounding_box=[x1, y1, x2, y2],
+                                    detection_confidence=float(rp.confidence),
+                                    detected_class=rp.class_name,
+                                    source_video=pri["filename"],
+                                    source_clip_index=1,
+                                    image_width=img_w,
+                                    image_height=img_h,
+                                    crop_path=None,
+                                )
+                            )
+                        kept_dets, sup_ev = suppress_same_frame_duplicate_detections(recs, iou_threshold=0.50)
+                        det_events.append(
+                            {
+                                "filename": pri["filename"],
+                                "raw_predictions": len(raw_preds),
+                                "accepted_ge_threshold": len(recs),
+                                "suppressed_same_image_duplicates": len(sup_ev),
+                                "final_detections": len(kept_dets),
+                            }
+                        )
+                        if len(kept_dets) > 1:
+                            scene_multi_pole_warnings += 1
 
-                live_stats["processed_images"] = gidx
-                if gidx % 4 == 0 or gidx == len(groups):
-                    _publish_image_live("image_detection_and_cropping", 500.0 / total_stages + (100.0 * gidx / max(1, len(groups))) / total_stages)
+                        for det in kept_dets:
+                            asset_code = f"POLE-{len(asset_candidates) + 1:04d}"
+                            a_dir = assets_dir / asset_code
+                            a_dir.mkdir(parents=True, exist_ok=True)
+                            crop_bgr = crop_pole_region(
+                                upright_bgr,
+                                det.bounding_box,
+                                pad_ratio=0.05,
+                            )
+                            canon_path = a_dir / "full_view.jpg"
+                            cv2.imwrite(str(canon_path), crop_bgr)
+
+                            verif_notes = []
+                            verif_status = "supported_pole_candidate"
+                            if verif_enabled:
+                                tmp_obs = TrackObservation(
+                                    frame_index=gidx,
+                                    source_frame_index=gidx,
+                                    timestamp_ms=float(gidx * 1000),
+                                    playback_timestamp=pri.get("capture_timestamp") or f"img_{gidx:04d}",
+                                    bounding_box=list(det.bounding_box),
+                                    detection_confidence=float(det.detection_confidence),
+                                    detected_class=det.detected_class,
+                                    source_video=pri["filename"],
+                                    source_clip_index=1,
+                                    image_width=img_w,
+                                    image_height=img_h,
+                                    crop_path=str(canon_path),
+                                )
+                                tmp_asset = PhysicalPoleAsset(
+                                    asset_id=asset_code,
+                                    supporting_track_ids=[],
+                                    observations=[tmp_obs],
+                                    association_status="single_observation",
+                                )
+                                vr = verify_physical_pole_candidate(
+                                    tmp_asset,
+                                    crop_image_path=str(canon_path),
+                                    config={"verification_min_det_confidence": det_accept_thresh},
+                                )
+                                verif_status = vr.verification_status
+                                verif_notes.extend(vr.review_reasons)
+
+                            asset_candidates.append(
+                                {
+                                    "asset_code": asset_code,
+                                    "group": grp,
+                                    "primary_image": pri,
+                                    "canonical_image_path": str(canon_path),
+                                    "canonical_bgr": crop_bgr,
+                                    "applied_orientation": applied_ori,
+                                    "bbox": list(det.bounding_box),
+                                    "detection_confidence": round(float(det.detection_confidence), 4),
+                                    "detection_model_version": f"{det_adapter.spec.name}:{det_adapter.spec.model_version}",
+                                    "multi_pole_scene_count": len(kept_dets),
+                                    "visual_cues": {"sharpness": compute_laplacian_sharpness(crop_bgr)},
+                                    "verif_notes": verif_notes,
+                                    "verif_status": verif_status,
+                                }
+                            )
+
+                    live_stats["processed_images"] = gidx
+                    if gidx % 4 == 0 or gidx == len(groups):
+                        _publish_image_live("image_detection_and_cropping", 500.0 / total_stages + (100.0 * gidx / max(1, len(groups))) / total_stages)
 
             repo.update_stage_result(
                 self.db,
@@ -865,22 +1066,35 @@ class ImagePipelineOrchestrator:
 
             geo_report_rows: list[dict[str, Any]] = []
             review_required_total = 0
+            group_to_asset_code: dict[str, str] = {}
 
             for cand in asset_candidates:
                 self._check_cancel(job.id)
                 pri = cand["primary_image"]
                 grp = cand["group"]
+                group_to_asset_code[str(grp["group_id"])] = cand["asset_code"]
                 cls_res: AssetClassificationResult = cand["cls_result"]
 
-                coord_lat = pri.get("latitude")
-                coord_lon = pri.get("longitude")
-                coord_source = pri.get("coordinate_source") or "unavailable"
-                coord_status = pri.get("coordinate_status") or "unavailable"
+                is_mv = img_submode == "multi_view_dji_images"
+                fv_im = cand.get("full_view_image")
+                tv_im = cand.get("top_view_image")
+                fr_im = cand.get("front_view_image")
+
+                if is_mv:
+                    coord_lat = grp.get("latitude")
+                    coord_lon = grp.get("longitude")
+                    coord_source = grp.get("coordinate_source") or "unavailable"
+                    coord_status = grp.get("coordinate_status") or "unavailable"
+                else:
+                    coord_lat = pri.get("latitude")
+                    coord_lon = pri.get("longitude")
+                    coord_source = pri.get("coordinate_source") or "unavailable"
+                    coord_status = pri.get("coordinate_status") or "unavailable"
                 multi_n = int(cand.get("multi_pole_scene_count") or 1)
 
                 reasons = list(grp.get("review_reasons") or [])
                 reasons.extend(cand.get("verif_notes") or [])
-                if multi_n > 1:
+                if multi_n > 1 and not is_mv:
                     coord_status = "requires_review"
                     if coord_lat is not None:
                         coord_source = f"{coord_source}_multi_pole_scene_shared"
@@ -891,42 +1105,125 @@ class ImagePipelineOrchestrator:
                 if cls_res.review_reason:
                     reasons.append(cls_res.review_reason)
 
-                assoc_status = "potential_duplicate" if grp.get("possible_duplicate_of") else (
-                    "requires_review" if reasons else "confident"
+                if grp.get("possible_duplicate_of"):
+                    assoc_status = "potential_duplicate"
+                elif is_mv:
+                    mv_st = str(grp.get("association_status") or "supported_same_pole")
+                    assoc_status = mv_st if (mv_st != "supported_same_pole" or not reasons) else "requires_review"
+                else:
+                    assoc_status = "requires_review" if reasons else "confident"
+
+                review_req = bool(
+                    reasons
+                    or grp.get("possible_duplicate_of")
+                    or coord_status not in {"extracted_image_metadata", "extracted_top_view_image_metadata"}
+                    or pri.get("gps_conflict")
                 )
-                review_req = bool(reasons or grp.get("possible_duplicate_of") or coord_status != "extracted_image_metadata" or pri.get("gps_conflict"))
-                # Image metadata camera coordinates always differ from verified field DGPS; mark review_required accurately
                 if coord_lat is None:
                     review_req = True
                 if review_req:
                     review_required_total += 1
 
+                extra_obs_list: list[dict[str, Any]] = []
+                if is_mv:
+                    if tv_im is not None and cand.get("top_view_copy_path"):
+                        extra_obs_list.append(
+                            {
+                                "view_type": "top_view",
+                                "playback_timestamp": tv_im.get("capture_timestamp"),
+                                "bbox": [],
+                                "detection_confidence": None,
+                                "suitability_score": (tv_im.get("view_scores") or {}).get("top_view_score"),
+                                "selection_method": "dji_gimbal_pitch_anchored",
+                                "image_path": cand["top_view_copy_path"],
+                                "evidence": {
+                                    "original_filename": tv_im["filename"],
+                                    "original_path": tv_im["file_path"],
+                                    "gimbal_pitch_degree": (tv_im.get("telemetry") or {}).get("gimbal_pitch_degree"),
+                                    "gimbal_yaw_degree": (tv_im.get("telemetry") or {}).get("gimbal_yaw_degree"),
+                                    "relative_altitude": (tv_im.get("telemetry") or {}).get("relative_altitude"),
+                                    "latitude": tv_im.get("latitude"),
+                                    "longitude": tv_im.get("longitude"),
+                                },
+                                "requires_review": coord_lat is None,
+                            }
+                        )
+                    if fr_im is not None and cand.get("front_view_copy_path"):
+                        extra_obs_list.append(
+                            {
+                                "view_type": "front_view",
+                                "playback_timestamp": fr_im.get("capture_timestamp"),
+                                "bbox": [],
+                                "detection_confidence": ((fr_im.get("view_scores") or {}).get("best_detection") or {}).get("confidence"),
+                                "suitability_score": (fr_im.get("view_scores") or {}).get("front_view_score"),
+                                "selection_method": "dji_supporting_front_view",
+                                "image_path": cand["front_view_copy_path"],
+                                "evidence": {
+                                    "original_filename": fr_im["filename"],
+                                    "original_path": fr_im["file_path"],
+                                    "gimbal_pitch_degree": (fr_im.get("telemetry") or {}).get("gimbal_pitch_degree"),
+                                    "gimbal_yaw_degree": (fr_im.get("telemetry") or {}).get("gimbal_yaw_degree"),
+                                },
+                                "requires_review": False,
+                            }
+                        )
+                    if fv_im is not None and cand.get("original_full_view_copy_path"):
+                        extra_obs_list.append(
+                            {
+                                "view_type": "full_view",
+                                "playback_timestamp": fv_im.get("capture_timestamp"),
+                                "bbox": cand["bbox"],
+                                "detection_confidence": cand["detection_confidence"],
+                                "suitability_score": (fv_im.get("view_scores") or {}).get("full_view_score"),
+                                "selection_method": "dji_full_view_completeness",
+                                "image_path": cand["original_full_view_copy_path"],
+                                "evidence": {
+                                    "original_filename": fv_im["filename"],
+                                    "original_path": fv_im["file_path"],
+                                    "gimbal_pitch_degree": (fv_im.get("telemetry") or {}).get("gimbal_pitch_degree"),
+                                    "camera_model": fv_im.get("camera_model"),
+                                },
+                                "requires_review": False,
+                            }
+                        )
+
+                src_for_gps = tv_im if (is_mv and tv_im is not None) else pri
                 prov_payload = {
                     "source_type": "geotagged_images",
                     "image_processing_mode": img_submode,
-                    "original_image_path": pri["file_path"],
-                    "original_image_filename": pri["filename"],
+                    "original_image_path": (fv_im or pri)["file_path"],
+                    "original_image_filename": (fv_im or pri)["filename"],
+                    "full_view_filename": fv_im["filename"] if fv_im else None,
+                    "top_view_filename": tv_im["filename"] if tv_im else None,
+                    "front_view_filename": fr_im["filename"] if fr_im else None,
+                    "top_view_gimbal_pitch": (tv_im.get("telemetry") or {}).get("gimbal_pitch_degree") if tv_im else None,
+                    "multi_view_association_status": grp.get("association_status") if is_mv else None,
+                    "is_complete_triplet": grp.get("is_complete_triplet") if is_mv else None,
+                    "missing_views": grp.get("missing_views") if is_mv else None,
+                    "mean_association_score": grp.get("mean_association_score") if is_mv else None,
+                    "member_scores": grp.get("member_scores") if is_mv else None,
                     "consolidated_source_paths": grp["source_paths"],
-                    "capture_timestamp": pri.get("capture_timestamp"),
+                    "capture_timestamp": (fv_im or pri).get("capture_timestamp"),
                     "coordinate_source": coord_source,
                     "coordinate_status": coord_status,
-                    "extraction_methods": pri.get("extraction_methods"),
-                    "gps_conflict": pri.get("gps_conflict"),
-                    "conflict_distance_meters": pri.get("conflict_distance_meters"),
-                    "gps_candidates": pri.get("gps_candidates"),
-                    "telemetry": pri.get("telemetry"),
-                    "exif_orientation": pri.get("exif_orientation"),
+                    "extraction_methods": src_for_gps.get("extraction_methods"),
+                    "gps_conflict": grp.get("top_view_gps_conflict") if is_mv else pri.get("gps_conflict"),
+                    "conflict_distance_meters": src_for_gps.get("conflict_distance_meters"),
+                    "gps_candidates": src_for_gps.get("gps_candidates"),
+                    "telemetry": src_for_gps.get("telemetry"),
+                    "exif_orientation": (fv_im or pri).get("exif_orientation"),
                     "bounding_box": cand["bbox"],
                     "detection_confidence": cand["detection_confidence"],
                     "duplicate_status": grp.get("duplicate_status"),
                     "possible_duplicate_of": grp.get("possible_duplicate_of"),
-                    "association_evidence": grp.get("association_evidence"),
+                    "association_evidence": grp.get("association_evidence") if not is_mv else grp.get("member_scores"),
                     "enhancement_info": cand.get("enhancement_info"),
                 }
 
                 ev_file = assets_dir / cand["asset_code"] / "evidence.json"
                 ev_file.write_text(json.dumps(prov_payload, indent=2, ensure_ascii=False), encoding="utf-8")
 
+                top_suit = (tv_im.get("view_scores") or {}).get("top_view_score") if (is_mv and tv_im) else None
                 repo.save_image_physical_asset(
                     self.db,
                     survey_run_id=survey_run_id,
@@ -943,11 +1240,11 @@ class ImagePipelineOrchestrator:
                     longitude=coord_lon,
                     coordinate_source=coord_source,
                     coordinate_status=coord_status,
-                    coordinate_quality_score=0.75 if (coord_lat is not None and not pri.get("gps_conflict") and multi_n == 1) else (0.25 if coord_lat is not None else 0.0),
+                    coordinate_quality_score=0.75 if (coord_lat is not None and not prov_payload["gps_conflict"] and (is_mv or multi_n == 1)) else (0.25 if coord_lat is not None else 0.0),
                     canonical_image_path=cand["canonical_image_path"],
-                    source_image_path=pri["file_path"],
-                    source_image_filename=pri["filename"],
-                    capture_timestamp=pri.get("capture_timestamp"),
+                    source_image_path=(fv_im or pri)["file_path"],
+                    source_image_filename=(fv_im or pri)["filename"],
+                    capture_timestamp=(fv_im or pri).get("capture_timestamp"),
                     coordinate_provenance=prov_payload,
                     attr_results=cand["attr_results"],
                     review_required=review_req,
@@ -957,27 +1254,35 @@ class ImagePipelineOrchestrator:
                     contextual_mismatch=cls_res.contextual_mismatch,
                     bbox=cand["bbox"],
                     verification_status=cand["verif_status"],
+                    top_view_image_path=cand.get("top_view_copy_path"),
+                    front_view_image_path=cand.get("front_view_copy_path"),
+                    full_view_image_path=cand.get("original_full_view_copy_path"),
+                    top_view_suitability=top_suit,
+                    additional_observations=extra_obs_list,
                     commit=False,
                 )
                 geo_report_rows.append(
                     {
                         "asset_code": cand["asset_code"],
-                        "source_filename": pri["filename"],
-                        "source_path": pri["file_path"],
+                        "source_filename": (fv_im or pri)["filename"],
+                        "top_view_filename": tv_im["filename"] if tv_im else None,
+                        "front_view_filename": fr_im["filename"] if fr_im else None,
+                        "source_path": (tv_im or pri)["file_path"],
                         "latitude": round(float(coord_lat), 8) if coord_lat is not None else None,
                         "longitude": round(float(coord_lon), 8) if coord_lon is not None else None,
                         "coordinate_source": coord_source,
                         "coordinate_status": coord_status,
-                        "extraction_methods": pri.get("extraction_methods"),
-                        "gps_conflict": pri.get("gps_conflict"),
+                        "extraction_methods": src_for_gps.get("extraction_methods"),
+                        "gps_conflict": prov_payload["gps_conflict"],
                         "multi_pole_scene_count": multi_n,
-                        "capture_timestamp": pri.get("capture_timestamp"),
+                        "capture_timestamp": (fv_im or pri).get("capture_timestamp"),
                         "review_required": review_req,
                     }
                 )
 
             self.db.commit()
             live_stats["review_required_assets"] = review_required_total
+            live_stats["resolved_physical_assets"] = len(asset_candidates)
 
             geo_report = {
                 "report_type": "image_geolocation_report",
@@ -1021,8 +1326,15 @@ class ImagePipelineOrchestrator:
                 "generated_at": datetime.now(timezone.utc).isoformat(),
                 "total_images": len(valid_imgs),
                 "invalid_images": scan_rep["summary"]["invalid_images"],
-                "exact_duplicates_consolidated": dup_rep["exact_duplicates_consolidated"],
-                "possible_duplicate_pairs": len(dup_rep["possible_duplicate_pairs"]),
+                "images_with_dji_metadata": live_stats["images_with_dji_metadata"],
+                "top_view_candidates": live_stats["top_view_candidates"],
+                "full_view_candidates": live_stats["full_view_candidates"],
+                "proposed_pole_groups": live_stats["proposed_pole_groups"],
+                "complete_groups": live_stats["complete_groups"],
+                "incomplete_groups": live_stats["incomplete_groups"],
+                "ambiguous_groups": live_stats["ambiguous_groups"],
+                "exact_duplicates_consolidated": dup_rep["exact_duplicates_consolidated"] if mv_res is None else mv_res["summary"]["exact_duplicates_consolidated"],
+                "possible_duplicate_pairs": len(dup_rep["possible_duplicate_pairs"]) if mv_res is None else len(mv_res["possible_duplicate_pairs"]),
                 "total_assets": len(asset_candidates),
                 "assets_with_valid_coordinates": geo_report["assets_with_valid_coordinates"],
                 "missing_gps_count": geo_report["assets_missing_coordinates"],
@@ -1032,6 +1344,14 @@ class ImagePipelineOrchestrator:
                 "processing_throughput_ips": round(len(valid_imgs) / elapsed_total, 3),
                 "effective_config": eff_cfg,
             }
+            if img_submode == "multi_view_dji_images" and mv_res is not None:
+                write_multi_view_reports(
+                    [reports_dir, out_reports_dir],
+                    mv_result=mv_res,
+                    geo_report=geo_report,
+                    summary_payload=img_proc_summary,
+                    asset_codes_by_group_id=group_to_asset_code,
+                )
             self._save_report(out_dir / "processing_report.json", img_proc_summary)
             sum_rep_path = self._save_report(reports_dir / "image_processing_summary.json", img_proc_summary)
             self._save_report(out_reports_dir / "image_processing_summary.json", img_proc_summary)

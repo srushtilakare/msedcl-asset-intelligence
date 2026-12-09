@@ -433,8 +433,10 @@ export function ProcessingMonitorPanel({
               const sScan = stStats("image_input_scan");
               const sMeta = stStats("image_metadata_extraction");
               const sDup = stStats("image_duplicate_check");
+              const sDet = stStats("image_detection_and_cropping");
               const sCls = stStats("image_classification");
               const sAsset = stStats("image_asset_creation");
+              const sExp = stStats("image_export_generation");
               const durSec =
                 activeJob.started_at && activeJob.completed_at
                   ? Math.max(
@@ -447,17 +449,39 @@ export function ProcessingMonitorPanel({
               const totImgs = Number(sScan.valid_images ?? sScan.total_images_found ?? 0);
               const thr = durSec > 0 && totImgs > 0 ? (totImgs / durSec).toFixed(2) : "—";
               const clsCounts = (sCls.classification_counts as Record<string, number>) || {};
+              const isMultiViewStats =
+                sDet.proposed_pole_groups !== undefined || sDup.proposed_pole_groups !== undefined;
+              const mvStats = sDet.proposed_pole_groups !== undefined ? sDet : sDup;
               return (
                 <div className="rounded-md border bg-muted/20 p-2.5 text-[11px]">
                   <div className="mb-1.5 font-semibold text-foreground">
                     Geotagged Image Processing Monitor
                   </div>
                   <div className="grid grid-cols-2 gap-2 font-mono sm:grid-cols-4">
-                    <div>Total Valid Images: <strong>{String(totImgs)}</strong></div>
+                    <div>Total Scanned: <strong>{String(totImgs)}</strong></div>
                     <div>Valid GPS: <strong>{String(sMeta.images_with_gps ?? "—")}</strong></div>
                     <div>Missing GPS: <strong>{String(sMeta.images_without_gps ?? "—")}</strong></div>
-                    <div>Dup Consolidated: <strong>{String(sDup.exact_duplicates_consolidated ?? "—")}</strong></div>
-                    <div>Possible Dup Pairs: <strong>{String(sDup.possible_duplicate_pairs ?? "—")}</strong></div>
+                    <div>DJI Metadata: <strong>{String(sScan.images_with_dji_metadata ?? "—")}</strong></div>
+                    {isMultiViewStats && (
+                      <>
+                        <div>Top Candidates: <strong>{String(mvStats.top_view_candidates ?? "—")}</strong></div>
+                        <div>Full Candidates: <strong>{String(mvStats.full_view_candidates ?? "—")}</strong></div>
+                        <div>Proposed Groups: <strong>{String(mvStats.proposed_pole_groups ?? "—")}</strong></div>
+                        <div>Complete / Incomp: <strong>{String(mvStats.complete_groups ?? 0)} / {String(mvStats.incomplete_groups ?? 0)}</strong></div>
+                        <div>Ambiguous Groups: <strong>{String(mvStats.ambiguous_groups ?? 0)}</strong></div>
+                        <div>Resolved Assets: <strong>{String(sAsset.assets_created ?? mvStats.proposed_pole_groups ?? "—")}</strong></div>
+                        <div>Duplicate Cands: <strong>{String(mvStats.duplicate_candidates ?? sDup.possible_duplicate_pairs ?? 0)}</strong></div>
+                        <div>Exported Assets: <strong>{String(sExp.included_assets ?? "—")}</strong></div>
+                      </>
+                    )}
+                    {!isMultiViewStats && (
+                      <>
+                        <div>Dup Consolidated: <strong>{String(sDup.exact_duplicates_consolidated ?? "—")}</strong></div>
+                        <div>Possible Dup Pairs: <strong>{String(sDup.possible_duplicate_pairs ?? "—")}</strong></div>
+                        <div>Resolved Assets: <strong>{String(sAsset.assets_created ?? "—")}</strong></div>
+                        <div>Exported Assets: <strong>{String(sExp.included_assets ?? "—")}</strong></div>
+                      </>
+                    )}
                     <div>Review Required: <strong>{String(sAsset.review_required_assets ?? "—")}</strong></div>
                     <div>Duration: <strong>{durSec > 0 ? `${durSec.toFixed(1)}s` : "—"}</strong></div>
                     <div>Throughput: <strong>{thr} img/s</strong></div>

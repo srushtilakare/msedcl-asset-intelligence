@@ -27,7 +27,14 @@ export const assetService = {
 
   getAssetImageUrl(
     assetId: string,
-    viewType: "top_view" | "classification_view" | "full_view" | "material_view" | "annotated_frame"
+    viewType:
+      | "top_view"
+      | "front_view"
+      | "classification_view"
+      | "full_view"
+      | "original_full_view"
+      | "material_view"
+      | "annotated_frame"
   ): string {
     return buildApiUrl(`/assets/${assetId}/images/${viewType}`);
   },
@@ -44,6 +51,9 @@ export const assetService = {
       reviewed_top_view_frame?: number;
       reviewed_classification_view_frame?: number;
       reviewed_classification_image_path?: string;
+      reviewed_top_view_image_path?: string;
+      reviewed_full_view_image_path?: string;
+      reviewed_front_view_image_path?: string;
       notes?: string;
     }
   ): Promise<{ review_id: string; physical_asset_id: string; decision: string; created_at: string }> {

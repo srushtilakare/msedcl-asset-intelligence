@@ -94,9 +94,15 @@ export function ProcessingConfigPanel({
     image_gps_extraction_enabled: true,
     image_duplicate_check_enabled: true,
     image_verification_enabled: true,
-    image_detection_enabled: (imageProcessingMode || "individual_pole_images") === "original_scene_images",
+    image_detection_enabled:
+      (imageProcessingMode || "individual_pole_images") === "original_scene_images" ||
+      (imageProcessingMode || "individual_pole_images") === "multi_view_dji_images",
     image_batch_size: 8,
     image_enhancement_enabled: false,
+    dji_top_view_pitch_min: -90.5,
+    dji_top_view_pitch_max: -85.0,
+    dji_min_group_association_score: 0.45,
+    dji_grouping_preview_only: false,
   });
   const [estimate, setEstimate] = useState<SamplingEstimateResponse | null>(null);
   const [showAdvanced, setShowAdvanced] = useState(false);
@@ -145,7 +151,9 @@ export function ProcessingConfigPanel({
           image_gps_extraction_enabled: prev.image_gps_extraction_enabled ?? true,
           image_duplicate_check_enabled: prev.image_duplicate_check_enabled ?? true,
           image_verification_enabled: prev.image_verification_enabled ?? true,
-          image_detection_enabled: (imageProcessingMode || prev.image_processing_mode || "individual_pole_images") === "original_scene_images",
+          image_detection_enabled:
+            (imageProcessingMode || prev.image_processing_mode || "individual_pole_images") === "original_scene_images" ||
+            (imageProcessingMode || prev.image_processing_mode || "individual_pole_images") === "multi_view_dji_images",
           image_batch_size: prev.image_batch_size ?? 8,
           image_enhancement_enabled: false,
         }));
@@ -260,7 +268,7 @@ export function ProcessingConfigPanel({
           </CardTitle>
           <CardDescription className="text-xs">
             {isImageWorkflow
-              ? "Configure individual pole images (bypass RT-DETR) or original scene detection, EXIF/XMP GPS extraction, duplicate checking, and ConvNeXt classification."
+              ? "Configure individual pole images (bypass RT-DETR), original scene detection, or DJI Multi-View Pole Images (automatic front/full/top association, crop classification, and top-view GPS extraction)."
               : "Choose Preparation Only (no AI weights), Detection Only (RT-DETR + Tracking + Crops + GPS), or Complete Automation (Full Classification & Excel/GIS)."}
           </CardDescription>
         </div>
@@ -309,13 +317,14 @@ export function ProcessingConfigPanel({
                     setConfig({
                       ...config,
                       image_processing_mode: m,
-                      image_detection_enabled: m === "original_scene_images",
+                      image_detection_enabled: m === "original_scene_images" || m === "multi_view_dji_images",
                     });
                   }}
                   className="w-full rounded-md border bg-background px-2.5 py-1.5 text-xs"
                 >
                   <option value="individual_pole_images">Individual Pole Images (Default)</option>
                   <option value="original_scene_images">Original Scene Images (Detect Poles)</option>
+                  <option value="multi_view_dji_images">DJI Multi-View Pole Images</option>
                 </select>
               </div>
               <div>
@@ -413,7 +422,79 @@ export function ProcessingConfigPanel({
                 />
                 Optional Enhancement (Off by Default)
               </label>
+              {config.image_processing_mode === "multi_view_dji_images" && (
+                <label className="inline-flex items-center gap-1.5 font-medium text-sky-800 dark:text-sky-300">
+                  <input
+                    type="checkbox"
+                    checked={Boolean(config.dji_grouping_preview_only)}
+                    onChange={(e) => setConfig({ ...config, dji_grouping_preview_only: e.target.checked })}
+                  />
+                  Grouping Preview Only (Metadata Sorting Without AI)
+                </label>
+              )}
             </div>
+            {config.image_processing_mode === "multi_view_dji_images" && (
+              <div className="grid gap-3 rounded-md border bg-sky-50/30 p-3 text-xs sm:grid-cols-2 lg:grid-cols-4 dark:bg-sky-950/15">
+                <div>
+                  <label className="mb-1 block text-[11px] font-medium">Top-View Gimbal Pitch Max (deg)</label>
+                  <input
+                    type="number"
+                    step="1"
+                    min={-90}
+                    max={-45}
+                    value={config.dji_top_view_pitch_max ?? -85}
+                    onChange={(e) => setConfig({ ...config, dji_top_view_pitch_max: Number(e.target.value) })}
+                    className="w-full rounded border bg-background px-2 py-1 text-xs"
+                  />
+                </div>
+                <div>
+                  <label className="mb-1 block text-[11px] font-medium">Min Association Score</label>
+                  <input
+                    type="number"
+                    step="0.05"
+                    min={0.1}
+                    max={0.95}
+                    value={config.dji_min_group_association_score ?? 0.45}
+                    onChange={(e) => setConfig({ ...config, dji_min_group_association_score: Number(e.target.value) })}
+                    className="w-full rounded border bg-background px-2 py-1 text-xs"
+                  />
+                </div>
+                <div>
+                  <label className="mb-1 block text-[11px] font-medium">Max Time Window (s, optional)</label>
+                  <input
+                    type="number"
+                    min={5}
+                    max={600}
+                    placeholder="Auto (adaptive)"
+                    value={config.dji_association_max_time_gap_seconds ?? ""}
+                    onChange={(e) =>
+                      setConfig({
+                        ...config,
+                        dji_association_max_time_gap_seconds: e.target.value ? Number(e.target.value) : null,
+                      })
+                    }
+                    className="w-full rounded border bg-background px-2 py-1 text-xs"
+                  />
+                </div>
+                <div>
+                  <label className="mb-1 block text-[11px] font-medium">Max Spatial Window (m, optional)</label>
+                  <input
+                    type="number"
+                    min={5}
+                    max={500}
+                    placeholder="Auto (adaptive)"
+                    value={config.dji_association_max_spatial_gap_meters ?? ""}
+                    onChange={(e) =>
+                      setConfig({
+                        ...config,
+                        dji_association_max_spatial_gap_meters: e.target.value ? Number(e.target.value) : null,
+                      })
+                    }
+                    className="w-full rounded border bg-background px-2 py-1 text-xs"
+                  />
+                </div>
+              </div>
+            )}
           </div>
         ) : (
         <>

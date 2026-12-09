@@ -672,6 +672,11 @@ def save_image_physical_asset(
     contextual_mismatch: bool,
     bbox: list[float],
     verification_status: str,
+    top_view_image_path: str | None = None,
+    front_view_image_path: str | None = None,
+    full_view_image_path: str | None = None,
+    top_view_suitability: float | None = None,
+    additional_observations: list[dict[str, Any]] | None = None,
     commit: bool = True,
 ) -> PhysicalAsset:
     """Persist one geotagged-image-derived PhysicalAsset without creating fake video or track records."""
@@ -699,7 +704,7 @@ def save_image_physical_asset(
         coordinate_quality_score=coordinate_quality_score,
         gps_dispersion_meters=None,
         pole_material=pole_material,
-        top_view_image_path=None,
+        top_view_image_path=top_view_image_path,
         classification_image_path=canonical_image_path,
         source_video=None,
         source_srt=None,
@@ -748,6 +753,26 @@ def save_image_physical_asset(
                 review_reason=review_reason,
             )
         )
+        for extra_obs in additional_observations or []:
+            db.add(
+                SelectedObservation(
+                    physical_asset_id=pa.id,
+                    view_type=str(extra_obs.get("view_type") or "supporting_view"),
+                    frame_index=None,
+                    source_frame_index=None,
+                    timestamp_ms=None,
+                    playback_timestamp=extra_obs.get("playback_timestamp"),
+                    source_video=None,
+                    bbox_json=json.dumps(extra_obs.get("bbox") or []),
+                    detection_confidence=extra_obs.get("detection_confidence"),
+                    suitability_score=extra_obs.get("suitability_score"),
+                    selection_method=str(extra_obs.get("selection_method") or "multi_view_dji_images"),
+                    image_path=extra_obs.get("image_path"),
+                    evidence_json=json.dumps(extra_obs.get("evidence") or {}, ensure_ascii=False),
+                    requires_review=bool(extra_obs.get("requires_review", False)),
+                    review_reason=extra_obs.get("review_reason"),
+                )
+            )
 
     if _table_column_allows_null(db, "geolocation_estimates", "source_video"):
         db.add(
@@ -765,7 +790,7 @@ def save_image_physical_asset(
                 gps_repeat_count=0,
                 gps_cluster_size=0,
                 gps_dispersion_meters=None,
-                top_view_suitability=None,
+                top_view_suitability=top_view_suitability,
                 coordinate_quality_score=coordinate_quality_score,
                 review_required=review_required,
                 review_reason=review_reason,
@@ -864,6 +889,9 @@ def record_manual_review(
     reviewed_top_view_frame: int | None = None,
     reviewed_classification_view_frame: int | None = None,
     reviewed_classification_image_path: str | None = None,
+    reviewed_top_view_image_path: str | None = None,
+    reviewed_full_view_image_path: str | None = None,
+    reviewed_front_view_image_path: str | None = None,
     duplicate_of_asset_code: str | None = None,
     false_positive_category: str | None = None,
     notes: str | None = None,
@@ -904,6 +932,58 @@ def record_manual_review(
         note_parts.append(f"Manual top-view frame override: {reviewed_top_view_frame}")
     if reviewed_classification_view_frame is not None:
         note_parts.append(f"Manual classification-view frame override: {reviewed_classification_view_frame}")
+
+    # Optional non-destructive multi-view DJI image association corrections
+    def _validate_and_copy_override_image(raw_path: str, dest_stem: str) -> tuple[str, Path]:
+        import shutil
+        run_obj = db.get(SurveyRun, asset.survey_run_id)
+        p_obj = Path(raw_path)
+        if not p_obj.is_file():
+            raise ValueError(f"Reviewed image file not found: {raw_path}")
+        proc_base = (processed_root or settings.processed_data_dir) / asset.survey_run_id
+        allowed_bases = [proc_base.resolve()]
+        if run_obj and run_obj.source_folder:
+            allowed_bases.append(Path(run_obj.source_folder).expanduser().resolve())
+        p_res = p_obj.resolve()
+        if not any(p_res == b or b in p_res.parents for b in allowed_bases):
+            raise ValueError("Reviewed image path must belong to this survey run or registered source folder.")
+        target_dir = proc_base / "assets" / asset.asset_code
+        target_dir.mkdir(parents=True, exist_ok=True)
+        dst = target_dir / f"{dest_stem}{p_res.suffix or '.jpg'}"
+        if p_res != dst.resolve():
+            shutil.copy2(p_res, dst)
+        return str(dst), p_res
+
+    updated_top_path: str | None = None
+    updated_top_lat: float | None = None
+    updated_top_lon: float | None = None
+    updated_top_meta: dict[str, Any] | None = None
+    updated_full_copy_path: str | None = None
+    updated_full_src: Path | None = None
+    updated_front_copy_path: str | None = None
+    updated_front_src: Path | None = None
+
+    if reviewed_top_view_image_path:
+        from backend.app.engines.input.image_metadata import extract_image_metadata
+
+        updated_top_path, orig_top_src = _validate_and_copy_override_image(reviewed_top_view_image_path, "top_view")
+        updated_top_meta = extract_image_metadata(orig_top_src, use_exiftool=False)
+        if reviewed_latitude is None and reviewed_longitude is None and updated_top_meta.get("has_valid_gps"):
+            updated_top_lat = updated_top_meta["latitude"]
+            updated_top_lon = updated_top_meta["longitude"]
+        note_parts.append(f"Manual top-view image override: {orig_top_src.name}")
+
+    if reviewed_full_view_image_path:
+        updated_full_copy_path, updated_full_src = _validate_and_copy_override_image(
+            reviewed_full_view_image_path, "original_full_view"
+        )
+        note_parts.append(f"Manual full-view image override: {updated_full_src.name}")
+
+    if reviewed_front_view_image_path:
+        updated_front_copy_path, updated_front_src = _validate_and_copy_override_image(
+            reviewed_front_view_image_path, "front_view"
+        )
+        note_parts.append(f"Manual front-view image override: {updated_front_src.name}")
 
     # Optional non-destructive alternative full-pole image switch from existing survey assets
     selected_new_cls_path: str | None = None
@@ -994,6 +1074,55 @@ def record_manual_review(
             asset.global_frame_index = reviewed_top_view_frame
         if selected_new_cls_path is not None:
             asset.classification_image_path = selected_new_cls_path
+        if updated_top_path is not None:
+            asset.top_view_image_path = updated_top_path
+            if updated_top_lat is not None and updated_top_lon is not None:
+                asset.latitude = updated_top_lat
+                asset.longitude = updated_top_lon
+                asset.coordinate_status = "extracted_top_view_image_metadata"
+                asset.coordinate_source = "top_view_manual_reassigned"
+                asset.coordinate_method = "top_view_manual_reassigned"
+            top_o = db.scalars(
+                select(SelectedObservation).where(
+                    SelectedObservation.physical_asset_id == asset.id,
+                    SelectedObservation.view_type == "top_view",
+                )
+            ).first()
+            if top_o is not None:
+                top_o.image_path = updated_top_path
+                top_o.selection_method = "manual_reassigned"
+        if updated_full_copy_path is not None and updated_full_src is not None:
+            asset.source_image_path = str(updated_full_src)
+            asset.source_image_filename = updated_full_src.name
+            full_o = db.scalars(
+                select(SelectedObservation).where(
+                    SelectedObservation.physical_asset_id == asset.id,
+                    SelectedObservation.view_type == "full_view",
+                )
+            ).first()
+            if full_o is not None:
+                full_o.image_path = updated_full_copy_path
+                full_o.selection_method = "manual_reassigned"
+        if updated_front_copy_path is not None and updated_front_src is not None:
+            fr_o = db.scalars(
+                select(SelectedObservation).where(
+                    SelectedObservation.physical_asset_id == asset.id,
+                    SelectedObservation.view_type == "front_view",
+                )
+            ).first()
+            if fr_o is not None:
+                fr_o.image_path = updated_front_copy_path
+                fr_o.selection_method = "manual_reassigned"
+            else:
+                db.add(
+                    SelectedObservation(
+                        physical_asset_id=asset.id,
+                        view_type="front_view",
+                        selection_method="manual_reassigned",
+                        image_path=updated_front_copy_path,
+                        evidence_json=json.dumps({"original_filename": updated_front_src.name, "original_path": str(updated_front_src)}),
+                    )
+                )
 
         if decision == "approved":
             asset.review_required = False
@@ -1094,16 +1223,22 @@ def build_asset_export_rows(db: Session, survey_run_id: str) -> list[dict[str, A
         }
 
         top_obs = next((o for o in a.selected_observations if o.view_type == "top_view"), None)
+        full_obs = next((o for o in a.selected_observations if o.view_type == "full_view"), None)
+        front_obs = next((o for o in a.selected_observations if o.view_type == "front_view"), None)
         cls_obs = next(
             (o for o in a.selected_observations if o.view_type in {"classification_view", "full_view"}),
             None,
         )
         cls_ev_verif_status: str | None = None
+        asset_img_mode: str | None = getattr(run, "image_processing_mode", None)
         if getattr(a, "source_type", "video_srt") == "geotagged_images" and a.coordinate_provenance_json:
             try:
                 cp = json.loads(a.coordinate_provenance_json)
-                if isinstance(cp, dict) and cp.get("duplicate_status") == "possible_duplicate":
-                    cls_ev_verif_status = "requires_pole_verification"
+                if isinstance(cp, dict):
+                    if cp.get("image_processing_mode"):
+                        asset_img_mode = str(cp["image_processing_mode"])
+                    if cp.get("duplicate_status") == "possible_duplicate":
+                        cls_ev_verif_status = "requires_pole_verification"
             except Exception:
                 pass
         if cls_obs and cls_obs.evidence_json:
@@ -1194,11 +1329,27 @@ def build_asset_export_rows(db: Session, survey_run_id: str) -> list[dict[str, A
                 "coordinate_quality_score": a.coordinate_quality_score,
                 "gps_dispersion_meters": a.gps_dispersion_meters,
                 "additional_attributes": attrs or None,
-                "pole_image": a.classification_image_path,
+                "pole_image": (
+                    (full_obs.image_path if full_obs and full_obs.image_path else getattr(a, "source_image_path", None))
+                    if asset_img_mode == "multi_view_dji_images"
+                    else a.classification_image_path
+                ),
                 "top_view_image": a.top_view_image_path if valid_top else None,
+                "front_view_image": front_obs.image_path if front_obs else None,
                 "is_valid_top_view": valid_top,
                 "classification_image": a.classification_image_path,
-                "full_view_image": a.classification_image_path,
+                "full_view_image": (
+                    full_obs.image_path
+                    if (asset_img_mode == "multi_view_dji_images" and full_obs and full_obs.image_path)
+                    else a.classification_image_path
+                ),
+                "original_full_view_export_path": (
+                    (full_obs.image_path if full_obs and full_obs.image_path else getattr(a, "source_image_path", None))
+                    if asset_img_mode == "multi_view_dji_images"
+                    else None
+                ),
+                "preserve_original_image_filename": asset_img_mode == "multi_view_dji_images",
+                "image_processing_mode": asset_img_mode,
                 "internal_asset_id": a.asset_code,
                 "review_decision": latest_rev.decision if latest_rev else None,
                 "verification_by": latest_rev.reviewer if (latest_rev and latest_rev.decision in {"approved", "corrected"}) else None,

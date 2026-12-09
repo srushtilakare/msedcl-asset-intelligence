@@ -567,3 +567,26 @@ test("Video playback speed controls support slow, normal (1x), and fast speeds i
     assert.ok(src.includes("onRateChange"), `${rel} missing onRateChange sync`);
   }
 });
+
+test("DJI Multi-View image workflow UI, grouping preview, and 4-view asset dossier integrate cleanly", () => {
+  for (const rel of [
+    "app/surveys/page.tsx",
+    "components/input/InputValidationPanel.tsx",
+    "components/processing/ProcessingConfigPanel.tsx",
+  ]) {
+    const src = fs.readFileSync(path.join(FRONTEND_ROOT, rel), "utf8");
+    assert.ok(src.includes("multi_view_dji_images"), `${rel} missing multi_view_dji_images`);
+    assert.ok(src.includes("DJI Multi-View Pole Images"), `${rel} missing display label`);
+  }
+  const inputSrc = fs.readFileSync(path.join(FRONTEND_ROOT, "components/input/InputValidationPanel.tsx"), "utf8");
+  assert.ok(inputSrc.includes("previewMultiViewGrouping"));
+  const monSrc = fs.readFileSync(path.join(FRONTEND_ROOT, "components/processing/ProcessingMonitorPanel.tsx"), "utf8");
+  assert.ok(monSrc.includes("Proposed Groups"));
+  assert.ok(monSrc.includes("Complete / Incomp"));
+  const assetSrc = fs.readFileSync(path.join(FRONTEND_ROOT, "app/assets/[assetId]/page.tsx"), "utf8");
+  assert.ok(assetSrc.includes("Front View (Supporting)"));
+  assert.ok(assetSrc.includes("Top View (GPS Source)"));
+  assert.ok(assetSrc.includes("Full View (Original Exported)"));
+  assert.ok(assetSrc.includes("Internal Detection Crop"));
+  assert.ok(assetSrc.includes("reviewed_top_view_image_path"));
+});

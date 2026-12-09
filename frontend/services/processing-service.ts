@@ -4,6 +4,7 @@ import type {
   DirectoryBrowseResult,
   InputValidationManifest,
   LiveInferenceStatus,
+  MultiViewPreviewResponse,
   ProcessingJob,
   ProcessSurveyPayload,
   SamplingEstimateResponse,
@@ -22,7 +23,7 @@ export const processingService = {
     folderPath: string,
     options?: {
       input_type?: "video_srt" | "geotagged_images";
-      image_processing_mode?: "individual_pole_images" | "original_scene_images";
+      image_processing_mode?: "individual_pole_images" | "original_scene_images" | "multi_view_dji_images";
       recursive_scan?: boolean;
     }
   ): Promise<SurveyRun> {
@@ -50,6 +51,18 @@ export const processingService = {
 
   getInputValidation(surveyId: string): Promise<InputValidationManifest> {
     return apiRequest(`/surveys/${surveyId}/input-validation`);
+  },
+
+  previewMultiViewGrouping(
+    surveyId: string,
+    params?: { recursive?: boolean; dji_top_view_pitch_min?: number; dji_top_view_pitch_max?: number }
+  ): Promise<MultiViewPreviewResponse> {
+    const sp = new URLSearchParams();
+    if (params?.recursive !== undefined) sp.set("recursive", String(params.recursive));
+    if (params?.dji_top_view_pitch_min !== undefined) sp.set("dji_top_view_pitch_min", String(params.dji_top_view_pitch_min));
+    if (params?.dji_top_view_pitch_max !== undefined) sp.set("dji_top_view_pitch_max", String(params.dji_top_view_pitch_max));
+    const qs = sp.toString() ? `?${sp.toString()}` : "";
+    return apiRequest(`/surveys/${surveyId}/multi-view-preview${qs}`, { method: "POST" });
   },
 
   getSessions(surveyId: string): Promise<SessionManifestResponse> {

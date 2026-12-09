@@ -2,6 +2,7 @@ import { apiRequest } from "./api";
 import type {
   DashboardSummary,
   Feeder,
+  ImageProcessingMode,
   Substation,
   SurveyDetails,
   SurveyListItem,
@@ -80,7 +81,7 @@ export const surveyService = {
     data: {
       name: string;
       input_type?: "video_srt" | "geotagged_images";
-      image_processing_mode?: "individual_pole_images" | "original_scene_images" | null;
+      image_processing_mode?: ImageProcessingMode | null;
       recursive_scan?: boolean;
     }
   ): Promise<SurveyRun> {

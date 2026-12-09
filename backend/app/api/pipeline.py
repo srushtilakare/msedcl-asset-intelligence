@@ -24,6 +24,7 @@ from backend.app.database.models import (
     PhysicalAsset,
     ProcessingJob,
     RecordingSessionRecord,
+    SelectedObservation,
     Substation,
     SurveyRun,
     SurveyWorkspace,
@@ -253,6 +254,13 @@ def _extract_job_config(payload: ProcessSurveyRequest) -> dict[str, Any]:
         "image_gps_conflict_threshold_meters": payload.image_gps_conflict_threshold_meters,
         "image_duplicate_similarity_threshold": payload.image_duplicate_similarity_threshold,
         "image_duplicate_gps_radius_meters": payload.image_duplicate_gps_radius_meters,
+        "dji_top_view_pitch_min": payload.dji_top_view_pitch_min,
+        "dji_top_view_pitch_max": payload.dji_top_view_pitch_max,
+        "dji_association_max_time_gap_seconds": payload.dji_association_max_time_gap_seconds,
+        "dji_association_max_spatial_gap_meters": payload.dji_association_max_spatial_gap_meters,
+        "dji_session_gap_seconds": payload.dji_session_gap_seconds,
+        "dji_min_group_association_score": payload.dji_min_group_association_score,
+        "dji_grouping_preview_only": payload.dji_grouping_preview_only,
     }
 
 
@@ -679,6 +687,75 @@ def scan_survey_input(
     save_input_manifest(report, manifest_path)
     repo.save_source_files_and_pairs(db, survey_id, report)
     return _enrich_input_report_with_metadata(survey_id, report, include_sessions=False)
+
+
+@router.post("/surveys/{survey_id}/multi-view-preview")
+def preview_multi_view_grouping(
+    survey_id: str,
+    db: DBSession,
+    recursive: bool | None = Query(default=None),
+    dji_top_view_pitch_min: float = Query(default=-90.5, ge=-95.0, le=-45.0),
+    dji_top_view_pitch_max: float = Query(default=-85.0, ge=-90.0, le=-30.0),
+    dji_session_gap_seconds: float = Query(default=300.0, gt=5.0, le=7200.0),
+):
+    """Metadata-only / grouping-preview mode before full AI inference."""
+    from backend.app.engines.input.dji_multi_view import (
+        associate_multi_view_dji_poles,
+        write_multi_view_reports,
+    )
+
+    run = _get_survey_or_404(db, survey_id)
+    if not run.source_folder:
+        raise HTTPException(status_code=400, detail="Survey run has no registered input folder.")
+    _resolve_safe_directory(run.source_folder)
+
+    eff_rec = bool(recursive) if recursive is not None else bool(getattr(run, "recursive_scan", True))
+    scan_rep = scan_image_folder(
+        run.source_folder,
+        recursive=eff_rec,
+        image_processing_mode="multi_view_dji_images",
+    )
+    valid_imgs = list(scan_rep.get("images") or [])
+    mv_res = associate_multi_view_dji_poles(
+        valid_imgs,
+        det_adapter=None,
+        top_view_pitch_min=dji_top_view_pitch_min,
+        top_view_pitch_max=dji_top_view_pitch_max,
+        session_gap_seconds=dji_session_gap_seconds,
+    )
+    rep_dir = settings.processed_data_dir / survey_id / "reports"
+    out_rep_dir = settings.output_dir / survey_id / "reports"
+    written = write_multi_view_reports(
+        [rep_dir, out_rep_dir],
+        mv_result=mv_res,
+        summary_payload={"report_type": "image_processing_summary", "mode": "grouping_preview_only", **mv_res["summary"]},
+    )
+    return {
+        "survey_run_id": survey_id,
+        "mode": "grouping_preview_only",
+        "summary": mv_res["summary"],
+        "windows": mv_res["windows"],
+        "groups": [
+            {
+                "group_id": g["group_id"],
+                "session_id": g["session_id"],
+                "association_status": g["association_status"],
+                "is_complete_triplet": g["is_complete_triplet"],
+                "missing_views": g["missing_views"],
+                "full_view_filename": g["full_view"]["filename"] if g["full_view"] else None,
+                "top_view_filename": g["top_view"]["filename"] if g["top_view"] else None,
+                "front_view_filename": g["front_view"]["filename"] if g["front_view"] else None,
+                "latitude": g["latitude"],
+                "longitude": g["longitude"],
+                "mean_association_score": g["mean_association_score"],
+                "review_required": g["review_required"],
+                "review_reasons": g["review_reasons"],
+            }
+            for g in mv_res["groups"]
+        ],
+        "unmatched_images": mv_res["unmatched_images"],
+        "reports": written,
+    }
 
 
 @router.get("/surveys/{survey_id}/input-validation")
@@ -2025,7 +2102,16 @@ def get_asset_geolocation_context(
 @router.get("/assets/{asset_id}/images/{view_type}")
 def get_asset_evidence_image(
     asset_id: str,
-    view_type: Literal["top_view", "classification_view", "full_view", "enhanced_view", "material_view", "annotated_frame"],
+    view_type: Literal[
+        "top_view",
+        "front_view",
+        "classification_view",
+        "full_view",
+        "original_full_view",
+        "enhanced_view",
+        "material_view",
+        "annotated_frame",
+    ],
     db: DBSession,
 ):
     asset = db.get(PhysicalAsset, asset_id)
@@ -2033,10 +2119,25 @@ def get_asset_evidence_image(
         raise HTTPException(status_code=404, detail="Physical asset not found.")
     allowed_base = settings.processed_data_dir / asset.survey_run_id / "assets"
     asset_dir = allowed_base / asset.asset_code
+    obs_by_type = {
+        o.view_type: Path(o.image_path)
+        for o in db.scalars(select(SelectedObservation).where(SelectedObservation.physical_asset_id == asset.id)).all()
+        if o.image_path
+    }
     candidate_map = {
-        "top_view": Path(asset.top_view_image_path) if asset.top_view_image_path else asset_dir / "top_view.jpg",
-        "classification_view": Path(asset.classification_image_path) if asset.classification_image_path else asset_dir / "classification_view.jpg",
-        "full_view": asset_dir / "full_view.jpg",
+        "top_view": (
+            Path(asset.top_view_image_path)
+            if asset.top_view_image_path
+            else obs_by_type.get("top_view", asset_dir / "top_view.jpg")
+        ),
+        "front_view": obs_by_type.get("front_view", asset_dir / "front_view.jpg"),
+        "classification_view": (
+            Path(asset.classification_image_path)
+            if asset.classification_image_path
+            else asset_dir / "classification_view.jpg"
+        ),
+        "full_view": obs_by_type.get("full_view", asset_dir / "full_view.jpg"),
+        "original_full_view": obs_by_type.get("full_view", asset_dir / "full_view.jpg"),
         "enhanced_view": asset_dir / "enhanced_view.jpg",
         "material_view": asset_dir / "material_view.jpg",
         "annotated_frame": asset_dir / "annotated_frame.jpg",
@@ -2045,7 +2146,9 @@ def get_asset_evidence_image(
     if not target.is_file():
         raise HTTPException(status_code=404, detail=f"{view_type} image not available for asset.")
     safe_file = _ensure_within_base(target, allowed_base)
-    return FileResponse(path=str(safe_file), media_type="image/jpeg", filename=safe_file.name)
+    ext = safe_file.suffix.lower()
+    mtype = "image/png" if ext == ".png" else ("image/tiff" if ext in {".tif", ".tiff"} else "image/jpeg")
+    return FileResponse(path=str(safe_file), media_type=mtype, filename=safe_file.name)
 
 
 @router.post("/assets/{asset_id}/review")
@@ -2072,6 +2175,9 @@ def submit_asset_review(
             reviewed_top_view_frame=payload.reviewed_top_view_frame,
             reviewed_classification_view_frame=payload.reviewed_classification_view_frame,
             reviewed_classification_image_path=payload.reviewed_classification_image_path,
+            reviewed_top_view_image_path=payload.reviewed_top_view_image_path,
+            reviewed_full_view_image_path=payload.reviewed_full_view_image_path,
+            reviewed_front_view_image_path=payload.reviewed_front_view_image_path,
             duplicate_of_asset_code=payload.duplicate_of_asset_code,
             false_positive_category=payload.false_positive_category,
             notes=payload.notes,

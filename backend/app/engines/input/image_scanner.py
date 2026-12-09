@@ -187,6 +187,7 @@ def scan_image_folder(
                 "filename": fpath.name,
                 "file_path": str(fpath),
                 "relative_directory": rel_dir,
+                "relative_file_path": fpath.relative_to(folder).as_posix(),
                 "file_size_bytes": int(fsize),
                 "file_sha256": file_hash,
                 "decoded_sha256": decoded_hash,
@@ -197,6 +198,11 @@ def scan_image_folder(
                 "camera_make": meta.get("camera_make"),
                 "camera_model": meta.get("camera_model"),
                 "capture_timestamp": meta.get("capture_timestamp"),
+                "exif_datetime_original": meta.get("exif_datetime_original"),
+                "dji_sequence_number": meta.get("dji_sequence_number"),
+                "timestamp_source": meta.get("timestamp_source"),
+                "timestamp_conflict": meta.get("timestamp_conflict"),
+                "has_dji_metadata": meta.get("has_dji_metadata"),
                 "has_valid_gps": meta["has_valid_gps"],
                 "latitude": meta["latitude"],
                 "longitude": meta["longitude"],
@@ -243,6 +249,13 @@ def scan_image_folder(
     with_gps = sum(1 for r in valid_images if r["has_valid_gps"])
     without_gps = len(valid_images) - with_gps
     conflicting_cnt = sum(1 for r in valid_images if r["gps_conflict"])
+    with_dji = sum(1 for r in valid_images if r.get("has_dji_metadata"))
+    top_view_pitch_cnt = sum(
+        1
+        for r in valid_images
+        if (r.get("telemetry") or {}).get("gimbal_pitch_degree") is not None
+        and -90.5 <= float((r.get("telemetry") or {})["gimbal_pitch_degree"]) <= -85.0
+    )
 
     status = "ready" if valid_images else "blocked"
     return {
@@ -257,6 +270,8 @@ def scan_image_folder(
             "invalid_images": len(invalid_images),
             "images_with_gps": with_gps,
             "images_without_gps": without_gps,
+            "images_with_dji_metadata": with_dji,
+            "top_view_pitch_candidates": top_view_pitch_cnt,
             "conflicting_metadata": conflicting_cnt,
             "exact_duplicates": len(exact_dup_paths),
             "decoded_content_duplicates": len(decoded_dup_paths),

@@ -190,7 +190,9 @@ export function GeolocationReviewPanel({ surveyId }: { surveyId: string }) {
                 <img
                   src={assetService.getAssetImageUrl(
                     selectedAsset.id,
-                    selectedAsset.source_type === "geotagged_images" ? "classification_view" : "top_view"
+                    selectedAsset.source_type === "geotagged_images" && !selectedAsset.top_view_image_path
+                      ? "classification_view"
+                      : "top_view"
                   )}
                   alt={`${selectedAsset.asset_code} view`}
                   onError={() =>

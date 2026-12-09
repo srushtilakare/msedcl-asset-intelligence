@@ -151,6 +151,7 @@ def generate_final_export_package(
     missing_image_assets: list[str] = []
     provenance_entries: list[dict[str, Any]] = []
     used_filenames: set[str] = set()
+    filename_collisions: list[dict[str, str]] = []
     exported_files_by_class: dict[str, list[tuple[Path, str]]] = {
         "11kv_pole": [],
         "33kv_pole": [],
@@ -202,19 +203,55 @@ def generate_final_export_package(
             )
             continue
 
-        # Copy canonical full-pole image (never top-view / annotated / enhanced unapproved)
+        preserve_orig = bool(
+            row.get("preserve_original_image_filename")
+            or row.get("image_processing_mode") == "multi_view_dji_images"
+        )
+        # Copy canonical full-pole image (for multi-view DJI mode, export untouched original full-view image)
         src_img = _is_eligible_full_pole_image(
-            row.get("classification_image") or row.get("pole_image") or row.get("full_view_image")
+            (
+                row.get("original_full_view_export_path")
+                or row.get("full_view_image")
+                or row.get("source_image_path")
+                or row.get("classification_image")
+            )
+            if preserve_orig
+            else (
+                row.get("classification_image")
+                or row.get("pole_image")
+                or row.get("full_view_image")
+            )
         )
         exported_filename: str | None = None
         if src_img is not None:
-            ext = src_img.suffix.lower() or ".jpg"
-            base_name = f"{survey_prefix}_{_safe_slug(asset_code)}_{eff_cls}{ext}"
-            cand_name = base_name
-            suffix_idx = 2
-            while cand_name in used_filenames:
-                cand_name = f"{survey_prefix}_{_safe_slug(asset_code)}_{eff_cls}_{suffix_idx}{ext}"
-                suffix_idx += 1
+            ext = src_img.suffix or ".jpg"
+            if preserve_orig:
+                orig_fn = Path(str(row.get("source_image_filename") or src_img.name)).name
+                orig_stem = Path(orig_fn).stem or _safe_slug(asset_code)
+                orig_ext = Path(orig_fn).suffix or ext
+                cand_name = orig_fn
+                if cand_name in used_filenames:
+                    cand_name = f"{orig_stem}_{_safe_slug(asset_code)}{orig_ext}"
+                    suffix_idx = 2
+                    while cand_name in used_filenames:
+                        cand_name = f"{orig_stem}_{_safe_slug(asset_code)}_{suffix_idx}{orig_ext}"
+                        suffix_idx += 1
+                    filename_collisions.append(
+                        {
+                            "asset_code": asset_code,
+                            "original_filename": orig_fn,
+                            "resolved_filename": cand_name,
+                            "reason": "duplicate_original_full_view_filename_disambiguated",
+                        }
+                    )
+            else:
+                ext_low = ext.lower()
+                base_name = f"{survey_prefix}_{_safe_slug(asset_code)}_{eff_cls}{ext_low}"
+                cand_name = base_name
+                suffix_idx = 2
+                while cand_name in used_filenames:
+                    cand_name = f"{survey_prefix}_{_safe_slug(asset_code)}_{eff_cls}_{suffix_idx}{ext_low}"
+                    suffix_idx += 1
             used_filenames.add(cand_name)
             exported_filename = cand_name
 
@@ -428,6 +465,8 @@ def generate_final_export_package(
         "image_counts_by_category": class_image_counts,
         "missing_image_source_count": len(missing_image_assets),
         "missing_image_refs_count": len(missing_image_refs),
+        "filename_collisions_count": len(filename_collisions),
+        "filename_collisions": filename_collisions,
         "duplicate_asset_references": dup_asset_refs,
         "header_mismatches": header_mismatches,
         "blank_locked_violations": blank_violations,

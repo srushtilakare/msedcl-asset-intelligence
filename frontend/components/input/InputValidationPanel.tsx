@@ -20,6 +20,7 @@ import type {
   ImageProcessingMode,
   InputType,
   InputValidationManifest,
+  MultiViewPreviewResponse,
   ScannedImageItem,
   SessionManifestResponse,
   VideoSrtPairItem,
@@ -51,6 +52,8 @@ export function InputValidationPanel({
   const [sessions, setSessions] = useState<SessionManifestResponse | null>(null);
   const [loading, setLoading] = useState(false);
   const [scanning, setScanning] = useState(false);
+  const [previewingMv, setPreviewingMv] = useState(false);
+  const [mvPreview, setMvPreview] = useState<MultiViewPreviewResponse | null>(null);
   const [error, setError] = useState<string | null>(null);
   const [infoMsg, setInfoMsg] = useState<string | null>(null);
 
@@ -157,6 +160,24 @@ export function InputValidationPanel({
     }
   };
 
+  const handlePreviewMultiView = async () => {
+    setPreviewingMv(true);
+    setError(null);
+    try {
+      const res = await processingService.previewMultiViewGrouping(surveyId, {
+        recursive: recursiveScan,
+      });
+      setMvPreview(res);
+      setInfoMsg(
+        `Multi-view grouping preview ready: ${res.summary.proposed_pole_groups ?? 0} group(s) (${res.summary.complete_groups ?? 0} complete, ${res.summary.incomplete_groups ?? 0} incomplete) without running AI inference.`
+      );
+    } catch (err) {
+      setError(err instanceof Error ? err.message : "Failed to preview multi-view grouping.");
+    } finally {
+      setPreviewingMv(false);
+    }
+  };
+
   const downloadManifest = () => {
     if (!manifest) return;
     const blob = new Blob([JSON.stringify(manifest, null, 2)], { type: "application/json" });
@@ -248,6 +269,7 @@ export function InputValidationPanel({
                 >
                   <option value="individual_pole_images">Individual Pole Images (Default)</option>
                   <option value="original_scene_images">Original Scene Images (Detect Poles)</option>
+                  <option value="multi_view_dji_images">DJI Multi-View Pole Images</option>
                 </select>
                 <label className="inline-flex items-center gap-1.5">
                   <input
@@ -337,12 +359,19 @@ export function InputValidationPanel({
               <CardTitle className="text-base">Image Input Validation Summary</CardTitle>
               <StatusBadge status={manifest.status} />
             </div>
-            <Button size="xs" variant="outline" onClick={downloadManifest}>
-              <Download className="mr-1 h-3 w-3" /> Download Manifest
-            </Button>
+            <div className="flex items-center gap-1.5">
+              {imageMode === "multi_view_dji_images" && (
+                <Button size="xs" variant="outline" onClick={() => void handlePreviewMultiView()} disabled={previewingMv}>
+                  {previewingMv ? "Previewing Groups..." : "Preview Grouping (Metadata-Only)"}
+                </Button>
+              )}
+              <Button size="xs" variant="outline" onClick={downloadManifest}>
+                <Download className="mr-1 h-3 w-3" /> Download Manifest
+              </Button>
+            </div>
           </CardHeader>
           <CardContent className="space-y-4">
-            <div className="grid grid-cols-2 gap-2.5 sm:grid-cols-4 lg:grid-cols-8">
+            <div className="grid grid-cols-2 gap-2.5 sm:grid-cols-5 lg:grid-cols-10">
               <div className="rounded border p-2.5">
                 <div className="text-[10px] text-muted-foreground uppercase">Total Images</div>
                 <div className="text-lg font-bold tabular-nums">{manifest.summary.total_images_found ?? 0}</div>
@@ -375,7 +404,56 @@ export function InputValidationPanel({
                 <div className="text-[10px] text-muted-foreground uppercase">Dup Groups</div>
                 <div className="text-lg font-bold tabular-nums">{manifest.summary.possible_duplicate_groups ?? 0}</div>
               </div>
+              <div className="rounded border p-2.5">
+                <div className="text-[10px] text-muted-foreground uppercase">DJI Meta</div>
+                <div className="text-lg font-bold text-sky-700 tabular-nums">{manifest.summary.images_with_dji_metadata ?? 0}</div>
+              </div>
+              <div className="rounded border p-2.5">
+                <div className="text-[10px] text-muted-foreground uppercase">Top Pitch</div>
+                <div className="text-lg font-bold text-sky-700 tabular-nums">{manifest.summary.top_view_pitch_candidates ?? 0}</div>
+              </div>
             </div>
+
+            {mvPreview && (
+              <div className="space-y-2 rounded-md border bg-sky-50/40 p-3 text-xs dark:bg-sky-950/20">
+                <div className="flex flex-wrap items-center justify-between gap-2">
+                  <strong>Multi-View Grouping Preview (Metadata-Only Before AI Inference)</strong>
+                  <span className="font-mono text-[11px] text-muted-foreground">
+                    Groups: {mvPreview.summary.proposed_pole_groups ?? 0} · Complete: {mvPreview.summary.complete_groups ?? 0} · Incomplete: {mvPreview.summary.incomplete_groups ?? 0} · Ambiguous: {mvPreview.summary.ambiguous_groups ?? 0} · Unmatched: {mvPreview.summary.unmatched_images_count ?? 0}
+                  </span>
+                </div>
+                <div className="max-h-48 overflow-auto rounded border bg-background">
+                  <table className="w-full text-left text-[11px]">
+                    <thead className="border-b bg-muted text-muted-foreground uppercase">
+                      <tr>
+                        <th className="p-1.5">Group</th>
+                        <th className="p-1.5">Status</th>
+                        <th className="p-1.5">Full View</th>
+                        <th className="p-1.5">Top View</th>
+                        <th className="p-1.5">Front View</th>
+                        <th className="p-1.5">Top GPS</th>
+                      </tr>
+                    </thead>
+                    <tbody className="divide-y font-mono">
+                      {mvPreview.groups.map((g) => (
+                        <tr key={g.group_id}>
+                          <td className="p-1.5">{g.group_id}</td>
+                          <td className="p-1.5">{g.association_status}</td>
+                          <td className="p-1.5">{g.full_view_filename || "Missing"}</td>
+                          <td className="p-1.5">{g.top_view_filename || "Missing"}</td>
+                          <td className="p-1.5">{g.front_view_filename || "Missing"}</td>
+                          <td className="p-1.5">
+                            {g.latitude !== null && g.longitude !== null
+                              ? `${g.latitude.toFixed(6)}, ${g.longitude.toFixed(6)}`
+                              : "Blank"}
+                          </td>
+                        </tr>
+                      ))}
+                    </tbody>
+                  </table>
+                </div>
+              </div>
+            )}
 
             <div className="relative w-64">
               <Search className="absolute top-2 left-2.5 h-3.5 w-3.5 text-muted-foreground" />

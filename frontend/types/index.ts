@@ -1,6 +1,9 @@
 export type NetworkType = "HT" | "LT";
 export type InputType = "video_srt" | "geotagged_images";
-export type ImageProcessingMode = "individual_pole_images" | "original_scene_images";
+export type ImageProcessingMode =
+  | "individual_pole_images"
+  | "original_scene_images"
+  | "multi_view_dji_images";
 
 export type ProcessingStatus =
   | "created"
@@ -196,6 +199,15 @@ export interface ScannedImageItem {
   is_exact_file_duplicate?: boolean;
   is_decoded_content_duplicate?: boolean;
   has_duplicate_filename?: boolean;
+  dji_sequence_number?: number | null;
+  has_dji_metadata?: boolean;
+  telemetry?: {
+    gimbal_pitch_degree?: number | null;
+    gimbal_yaw_degree?: number | null;
+    gimbal_roll_degree?: number | null;
+    relative_altitude?: number | null;
+    absolute_altitude?: number | null;
+  };
   review_required: boolean;
   review_reasons: string[];
 }
@@ -227,6 +239,8 @@ export interface InputValidationManifest {
     invalid_images?: number;
     images_with_gps?: number;
     images_without_gps?: number;
+    images_with_dji_metadata?: number;
+    top_view_pitch_candidates?: number;
     conflicting_metadata?: number;
     exact_duplicates?: number;
     decoded_content_duplicates?: number;
@@ -395,6 +409,36 @@ export interface ProcessSurveyPayload {
   image_detection_enabled?: boolean;
   image_batch_size?: number;
   image_detection_confidence_threshold?: number;
+  dji_top_view_pitch_min?: number;
+  dji_top_view_pitch_max?: number;
+  dji_association_max_time_gap_seconds?: number | null;
+  dji_association_max_spatial_gap_meters?: number | null;
+  dji_session_gap_seconds?: number | null;
+  dji_min_group_association_score?: number;
+  dji_grouping_preview_only?: boolean;
+}
+
+export interface MultiViewPreviewResponse {
+  survey_run_id: string;
+  mode: string;
+  summary: Record<string, number>;
+  windows: Record<string, unknown>;
+  groups: Array<{
+    group_id: string;
+    session_id: string;
+    association_status: string;
+    is_complete_triplet: boolean;
+    missing_views: string[];
+    full_view_filename: string | null;
+    top_view_filename: string | null;
+    front_view_filename: string | null;
+    latitude: number | null;
+    longitude: number | null;
+    mean_association_score: number;
+    review_required: boolean;
+    review_reasons: string[];
+  }>;
+  unmatched_images: Array<Record<string, unknown>>;
 }
 
 export interface LiveInferenceStatus {

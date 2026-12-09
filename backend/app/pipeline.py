@@ -148,9 +148,14 @@ def build_parser() -> argparse.ArgumentParser:
     )
     parser.add_argument(
         "--image-mode",
-        choices=["individual_pole_images", "original_scene_images"],
+        choices=["individual_pole_images", "original_scene_images", "multi_view_dji_images"],
         default=None,
         help="Sub-mode when --input-type=geotagged_images.",
+    )
+    parser.add_argument(
+        "--grouping-preview-only",
+        action="store_true",
+        help="Run metadata sorting & DJI multi-view pole grouping preview without AI inference.",
     )
     parser.add_argument(
         "--no-recursive",
@@ -233,6 +238,8 @@ def main(argv: list[str] | None = None) -> int:
             job_cfg["input_type"] = "geotagged_images"
             job_cfg["image_processing_mode"] = args.image_mode or "individual_pole_images"
             job_cfg["recursive_scan"] = not args.no_recursive
+            if args.grouping_preview_only:
+                job_cfg["dji_grouping_preview_only"] = True
 
         orchestrator = PipelineOrchestrator(db, model_registry=registry)
         result = orchestrator.run(

@@ -32,6 +32,32 @@ _DMS_XMP_RE = re.compile(
 )
 _XMP_ATTR_RE = re.compile(r'([A-Za-z0-9_-]+:[A-Za-z0-9_-]+)\s*=\s*"([^"]*)"')
 _XMP_TAG_RE = re.compile(r"<([A-Za-z0-9_-]+:[A-Za-z0-9_-]+)>([^<]+)</\1>")
+_DJI_FILENAME_FULL_RE = re.compile(r"(?i)^DJI_(\d{14})_(\d{1,6})(?:_[A-Za-z0-9]+)?")
+_DJI_FILENAME_SEQ_RE = re.compile(r"(?i)(?:DJI_|_)(\d{3,6})(?:_[A-Za-z])?$")
+
+
+def parse_dji_filename_info(filename: str) -> dict[str, Any]:
+    """Extract optional capture timestamp and sequence integer from original DJI filenames."""
+    stem = Path(filename).stem
+    m_full = _DJI_FILENAME_FULL_RE.match(stem)
+    if m_full:
+        ts_digits, seq_digits = m_full.group(1), m_full.group(2)
+        fn_ts: str | None = None
+        try:
+            fn_ts = datetime.strptime(ts_digits, "%Y%m%d%H%M%S").isoformat()
+        except ValueError:
+            fn_ts = None
+        return {
+            "dji_sequence_number": int(seq_digits),
+            "filename_timestamp": fn_ts,
+        }
+    m_seq = _DJI_FILENAME_SEQ_RE.search(stem)
+    if m_seq:
+        return {
+            "dji_sequence_number": int(m_seq.group(1)),
+            "filename_timestamp": None,
+        }
+    return {"dji_sequence_number": None, "filename_timestamp": None}
 
 
 def _to_float(val: Any) -> float | None:
@@ -342,16 +368,46 @@ def extract_image_metadata(
 
     camera_make = _clean_str(exif_raw.get("Make") or (exiftool_data or {}).get("Make"))
     camera_model = _clean_str(exif_raw.get("Model") or (exiftool_data or {}).get("Model"))
-    capture_ts = _normalize_timestamp(
-        exif_raw.get("DateTimeOriginal")
-        or exif_raw.get("DateTimeDigitized")
-        or xmp_raw.get("drone-dji:CreateDate")
+    fn_info = parse_dji_filename_info(path.name)
+    exif_dt_orig = _normalize_timestamp(exif_raw.get("DateTimeOriginal"))
+    exif_dt_dig = _normalize_timestamp(exif_raw.get("DateTimeDigitized"))
+    xmp_dt = _normalize_timestamp(
+        xmp_raw.get("drone-dji:CreateDate")
         or xmp_raw.get("xmp:CreateDate")
         or xmp_raw.get("dji:CreateDate")
         or xmp_raw.get("CreateDate")
-        or exif_raw.get("DateTime")
-        or (exiftool_data or {}).get("DateTimeOriginal")
     )
+    exif_dt_generic = _normalize_timestamp(
+        exif_raw.get("DateTime") or (exiftool_data or {}).get("DateTimeOriginal")
+    )
+    if exif_dt_orig:
+        capture_ts = exif_dt_orig
+        ts_source = "exif_datetime_original"
+    elif exif_dt_dig:
+        capture_ts = exif_dt_dig
+        ts_source = "exif_datetime_digitized"
+    elif xmp_dt:
+        capture_ts = xmp_dt
+        ts_source = "xmp_create_date"
+    elif exif_dt_generic:
+        capture_ts = exif_dt_generic
+        ts_source = "exif_datetime"
+    elif fn_info["filename_timestamp"]:
+        capture_ts = fn_info["filename_timestamp"]
+        ts_source = "filename_timestamp"
+    else:
+        capture_ts = None
+        ts_source = "missing"
+
+    ts_conflict = False
+    if exif_dt_orig and fn_info["filename_timestamp"]:
+        try:
+            dt_a = datetime.fromisoformat(exif_dt_orig.replace("Z", "+00:00")).replace(tzinfo=None)
+            dt_b = datetime.fromisoformat(fn_info["filename_timestamp"]).replace(tzinfo=None)
+            if abs((dt_a - dt_b).total_seconds()) > 60.0:
+                ts_conflict = True
+        except ValueError:
+            pass
 
     # 1. Resolve EXIF GPS candidate
     exif_lat = dms_to_decimal(gps_raw.get("GPSLatitude"), gps_raw.get("GPSLatitudeRef"), is_longitude=False)
@@ -546,6 +602,16 @@ def extract_image_metadata(
         "camera_make": camera_make,
         "camera_model": camera_model,
         "capture_timestamp": capture_ts,
+        "exif_datetime_original": exif_dt_orig,
+        "dji_sequence_number": fn_info["dji_sequence_number"],
+        "filename_timestamp": fn_info["filename_timestamp"],
+        "timestamp_source": ts_source,
+        "timestamp_conflict": ts_conflict,
+        "has_dji_metadata": bool(
+            telemetry["gimbal_pitch_degree"] is not None
+            or telemetry["relative_altitude"] is not None
+            or any("dji" in str(k).lower() for k in xmp_raw)
+        ),
         "has_valid_gps": selected_lat is not None and selected_lon is not None,
         "latitude": selected_lat,
         "longitude": selected_lon,

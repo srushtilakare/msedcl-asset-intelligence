@@ -215,6 +215,7 @@ export default function SurveysPage() {
                     >
                       <option value="individual_pole_images">Individual Pole Images (Default)</option>
                       <option value="original_scene_images">Original Scene Images (Detect Poles)</option>
+                      <option value="multi_view_dji_images">DJI Multi-View Pole Images</option>
                     </select>
                   </div>
                   <label className="inline-flex items-center gap-1.5">

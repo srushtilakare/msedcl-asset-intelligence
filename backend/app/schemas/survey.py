@@ -63,7 +63,7 @@ class SurveyRunCreate(BaseModel):
 
     input_type: Literal["video_srt", "geotagged_images"] = "video_srt"
 
-    image_processing_mode: Literal["individual_pole_images", "original_scene_images"] | None = None
+    image_processing_mode: Literal["individual_pole_images", "original_scene_images", "multi_view_dji_images"] | None = None
 
     recursive_scan: bool = True
 

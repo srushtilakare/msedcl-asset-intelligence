@@ -13,7 +13,7 @@ class InputFolderRequest(BaseModel):
 
     folder_path: str = Field(min_length=1, max_length=1000)
     input_type: Literal["video_srt", "geotagged_images"] | None = None
-    image_processing_mode: Literal["individual_pole_images", "original_scene_images"] | None = None
+    image_processing_mode: Literal["individual_pole_images", "original_scene_images", "multi_view_dji_images"] | None = None
     recursive_scan: bool | None = None
 
 
@@ -120,7 +120,7 @@ class ProcessSurveyRequest(BaseModel):
     classification_max_observations: int | None = Field(default=None, ge=1, le=10)
     classification_fusion_method: Literal["primary_only", "uniform_average", "quality_weighted", "robust_consensus"] | None = None
     input_type: Literal["video_srt", "geotagged_images"] | None = None
-    image_processing_mode: Literal["individual_pole_images", "original_scene_images"] | None = None
+    image_processing_mode: Literal["individual_pole_images", "original_scene_images", "multi_view_dji_images"] | None = None
     recursive_scan: bool | None = None
     image_gps_extraction_enabled: bool | None = None
     image_duplicate_check_enabled: bool | None = None
@@ -130,6 +130,13 @@ class ProcessSurveyRequest(BaseModel):
     image_gps_conflict_threshold_meters: float | None = Field(default=None, gt=0.0, le=500.0)
     image_duplicate_similarity_threshold: float | None = Field(default=None, ge=0.4, le=1.0)
     image_duplicate_gps_radius_meters: float | None = Field(default=None, ge=0.5, le=200.0)
+    dji_top_view_pitch_min: float | None = Field(default=None, ge=-95.0, le=-45.0)
+    dji_top_view_pitch_max: float | None = Field(default=None, ge=-90.0, le=-30.0)
+    dji_association_max_time_gap_seconds: float | None = Field(default=None, gt=1.0, le=600.0)
+    dji_association_max_spatial_gap_meters: float | None = Field(default=None, gt=1.0, le=500.0)
+    dji_session_gap_seconds: float | None = Field(default=None, gt=5.0, le=7200.0)
+    dji_min_group_association_score: float | None = Field(default=None, ge=0.1, le=0.95)
+    dji_grouping_preview_only: bool | None = None
 
 
 class ManualReviewRequest(BaseModel):
@@ -154,6 +161,9 @@ class ManualReviewRequest(BaseModel):
     reviewed_top_view_frame: int | None = Field(default=None, ge=0)
     reviewed_classification_view_frame: int | None = Field(default=None, ge=0)
     reviewed_classification_image_path: str | None = Field(default=None, max_length=500)
+    reviewed_top_view_image_path: str | None = Field(default=None, max_length=500)
+    reviewed_full_view_image_path: str | None = Field(default=None, max_length=500)
+    reviewed_front_view_image_path: str | None = Field(default=None, max_length=500)
     duplicate_of_asset_code: str | None = Field(default=None, max_length=64)
     false_positive_category: str | None = Field(default=None, max_length=100)
     notes: str | None = Field(default=None, max_length=1000)
@@ -205,7 +215,7 @@ class RuntimeSettingsUpdate(BaseModel):
     classification_max_observations: int | None = Field(default=None, ge=1, le=10)
     classification_fusion_method: Literal["primary_only", "uniform_average", "quality_weighted", "robust_consensus"] | None = None
     input_type: Literal["video_srt", "geotagged_images"] | None = None
-    image_processing_mode: Literal["individual_pole_images", "original_scene_images"] | None = None
+    image_processing_mode: Literal["individual_pole_images", "original_scene_images", "multi_view_dji_images"] | None = None
     recursive_scan: bool | None = None
     image_gps_extraction_enabled: bool | None = None
     image_duplicate_check_enabled: bool | None = None
@@ -215,6 +225,13 @@ class RuntimeSettingsUpdate(BaseModel):
     image_gps_conflict_threshold_meters: float | None = Field(default=None, gt=0.0, le=500.0)
     image_duplicate_similarity_threshold: float | None = Field(default=None, ge=0.4, le=1.0)
     image_duplicate_gps_radius_meters: float | None = Field(default=None, ge=0.5, le=200.0)
+    dji_top_view_pitch_min: float | None = Field(default=None, ge=-95.0, le=-45.0)
+    dji_top_view_pitch_max: float | None = Field(default=None, ge=-90.0, le=-30.0)
+    dji_association_max_time_gap_seconds: float | None = Field(default=None, gt=1.0, le=600.0)
+    dji_association_max_spatial_gap_meters: float | None = Field(default=None, gt=1.0, le=500.0)
+    dji_session_gap_seconds: float | None = Field(default=None, gt=5.0, le=7200.0)
+    dji_min_group_association_score: float | None = Field(default=None, ge=0.1, le=0.95)
+    dji_grouping_preview_only: bool | None = None
 
 
 class StageResultResponse(BaseModel):

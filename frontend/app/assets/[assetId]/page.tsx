@@ -8,7 +8,9 @@ import { Card, CardContent, CardDescription, CardHeader, CardTitle } from "@/com
 import { Button } from "@/components/ui/button";
 import { StatusBadge } from "@/components/shared/StatusBadge";
 import { assetService } from "@/services/asset-service";
-import type { PhysicalAssetDetail } from "@/types";
+import { exportService } from "@/services/export-service";
+import { processingService } from "@/services/processing-service";
+import type { PhysicalAssetDetail, ScannedImageItem } from "@/types";
 
 export default function AssetDetailPage() {
   const params = useParams<{ assetId: string }>();
@@ -17,12 +19,25 @@ export default function AssetDetailPage() {
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState<string | null>(null);
   const [missingViews, setMissingViews] = useState<Record<string, boolean>>({});
+  const [scanImages, setScanImages] = useState<ScannedImageItem[]>([]);
+  const [selTopPath, setSelTopPath] = useState("");
+  const [selFullPath, setSelFullPath] = useState("");
+  const [selFrontPath, setSelFrontPath] = useState("");
+  const [savingAssoc, setSavingAssoc] = useState(false);
+  const [assocMsg, setAssocMsg] = useState<string | null>(null);
 
   const load = useCallback(async () => {
     try {
       const res = await assetService.getAssetDetails(assetId);
       setDetail(res);
       setError(null);
+      const cp = (res.coordinate_provenance || {}) as Record<string, unknown>;
+      if (res.source_type === "geotagged_images" && cp.image_processing_mode === "multi_view_dji_images") {
+        processingService
+          .getInputValidation(res.survey_run_id)
+          .then((man) => setScanImages(man.images || []))
+          .catch(() => {});
+      }
     } catch (err) {
       setError(err instanceof Error ? err.message : "Failed to load asset details.");
     } finally {
@@ -47,9 +62,48 @@ export default function AssetDetailPage() {
   }
 
   const topObs = detail.selected_observations.find((o) => o.view_type === "top_view");
+  const frontObs = detail.selected_observations.find((o) => o.view_type === "front_view");
+  const fullObs = detail.selected_observations.find((o) => o.view_type === "full_view");
   const clsObs = detail.selected_observations.find((o) => o.view_type === "classification_view");
   const geo = detail.geolocation_estimates[0];
   const cls = detail.classification_results[0];
+  const cp = (detail.coordinate_provenance || {}) as Record<string, unknown>;
+  const isMultiView =
+    detail.source_type === "geotagged_images" && cp.image_processing_mode === "multi_view_dji_images";
+  const memberScores = Array.isArray(cp.member_scores)
+    ? (cp.member_scores as Array<Record<string, unknown>>)
+    : [];
+
+  const handleSaveMultiViewCorrection = async (andRegen: boolean) => {
+    if (!selTopPath && !selFullPath && !selFrontPath) {
+      setAssocMsg("Select at least one replacement view image before saving.");
+      return;
+    }
+    setSavingAssoc(true);
+    setAssocMsg(null);
+    try {
+      await assetService.submitReview(detail.id, {
+        reviewer: "engineer",
+        decision: "corrected",
+        ...(selTopPath ? { reviewed_top_view_image_path: selTopPath } : {}),
+        ...(selFullPath ? { reviewed_full_view_image_path: selFullPath } : {}),
+        ...(selFrontPath ? { reviewed_front_view_image_path: selFrontPath } : {}),
+        notes: "Updated multi-view DJI image association from asset dossier.",
+      });
+      if (andRegen) {
+        await exportService.regenerateExports(detail.survey_run_id, "draft_include_proposed");
+        setAssocMsg("Saved image association override and regenerated Excel/ZIP exports without rerunning inference.");
+      } else {
+        setAssocMsg("Saved image association override.");
+      }
+      setMissingViews({});
+      await load();
+    } catch (e) {
+      setAssocMsg(e instanceof Error ? e.message : "Failed to update image association.");
+    } finally {
+      setSavingAssoc(false);
+    }
+  };
 
   return (
     <div className="space-y-6">
@@ -79,7 +133,225 @@ export default function AssetDetailPage() {
         </div>
       )}
 
-      {/* Independent Top-View & Classification-View Observation Cards */}
+      {/* Independent Top-View, Full-View, Front-View & Classification-Crop Observation Cards */}
+      {isMultiView ? (
+        <div className="space-y-4">
+          <div className="grid gap-4 md:grid-cols-2 lg:grid-cols-4">
+            <Card>
+              <CardHeader>
+                <CardTitle className="text-sm">Front View (Supporting)</CardTitle>
+                <CardDescription className="text-[11px] font-mono">
+                  {String(cp.front_view_filename || frontObs?.evidence?.original_filename || "Missing")}
+                </CardDescription>
+              </CardHeader>
+              <CardContent className="space-y-2 text-xs">
+                {missingViews.front_view || !frontObs ? (
+                  <div className="flex aspect-video w-full items-center justify-center rounded border bg-muted/40 p-3 text-center text-xs text-muted-foreground">
+                    Front-view image missing or unassigned.
+                  </div>
+                ) : (
+                  <img
+                    src={assetService.getAssetImageUrl(detail.id, "front_view")}
+                    alt={`${detail.asset_code} front view`}
+                    onError={() => setMissingViews((prev) => ({ ...prev, front_view: true }))}
+                    className="aspect-video w-full rounded border bg-muted object-contain"
+                  />
+                )}
+                <div className="font-mono text-[11px] text-muted-foreground">
+                  Score: {frontObs?.suitability_score?.toFixed(3) ?? "—"}
+                </div>
+              </CardContent>
+            </Card>
+
+            <Card>
+              <CardHeader>
+                <CardTitle className="text-sm">Top View (GPS Source)</CardTitle>
+                <CardDescription className="text-[11px] font-mono">
+                  {String(cp.top_view_filename || topObs?.evidence?.original_filename || "Missing")}
+                </CardDescription>
+              </CardHeader>
+              <CardContent className="space-y-2 text-xs">
+                {missingViews.top_view || !detail.top_view_image_path ? (
+                  <div className="flex aspect-video w-full items-center justify-center rounded border bg-muted/40 p-3 text-center text-xs text-muted-foreground">
+                    Top-view image missing; coordinates left blank.
+                  </div>
+                ) : (
+                  <img
+                    src={assetService.getAssetImageUrl(detail.id, "top_view")}
+                    alt={`${detail.asset_code} top view`}
+                    onError={() => setMissingViews((prev) => ({ ...prev, top_view: true }))}
+                    className="aspect-video w-full rounded border bg-muted object-contain"
+                  />
+                )}
+                <div className="font-mono text-[11px] text-muted-foreground">
+                  Pitch: {cp.top_view_gimbal_pitch !== undefined && cp.top_view_gimbal_pitch !== null ? `${String(cp.top_view_gimbal_pitch)}°` : "—"} · GPS:{" "}
+                  {detail.latitude !== null && detail.longitude !== null
+                    ? `${detail.latitude.toFixed(8)}, ${detail.longitude.toFixed(8)}`
+                    : "Blank"}
+                </div>
+              </CardContent>
+            </Card>
+
+            <Card>
+              <CardHeader>
+                <CardTitle className="text-sm">Full View (Original Exported)</CardTitle>
+                <CardDescription className="text-[11px] font-mono">
+                  {String(cp.full_view_filename || detail.source_image_filename || "Missing")}
+                </CardDescription>
+              </CardHeader>
+              <CardContent className="space-y-2 text-xs">
+                {missingViews.full_view || !fullObs ? (
+                  <div className="flex aspect-video w-full items-center justify-center rounded border bg-muted/40 p-3 text-center text-xs text-muted-foreground">
+                    Original full-view image missing.
+                  </div>
+                ) : (
+                  <img
+                    src={assetService.getAssetImageUrl(detail.id, "full_view")}
+                    alt={`${detail.asset_code} full view`}
+                    onError={() => setMissingViews((prev) => ({ ...prev, full_view: true }))}
+                    className="aspect-video w-full rounded border bg-muted object-contain"
+                  />
+                )}
+                <div className="font-mono text-[11px] text-muted-foreground">
+                  Score: {fullObs?.suitability_score?.toFixed(3) ?? "—"} · Det Conf: {detail.detection_confidence?.toFixed(3) ?? "—"}
+                </div>
+              </CardContent>
+            </Card>
+
+            <Card>
+              <CardHeader>
+                <CardTitle className="text-sm">Internal Detection Crop</CardTitle>
+                <CardDescription className="text-[11px]">
+                  Cropped intended pole input for classification (not exported in Excel)
+                </CardDescription>
+              </CardHeader>
+              <CardContent className="space-y-2 text-xs">
+                {missingViews.classification_view || !detail.classification_image_path ? (
+                  <div className="flex aspect-video w-full items-center justify-center rounded border bg-muted/40 p-3 text-center text-xs text-muted-foreground">
+                    Classification crop unavailable.
+                  </div>
+                ) : (
+                  <img
+                    src={assetService.getAssetImageUrl(detail.id, "classification_view")}
+                    alt={`${detail.asset_code} classification crop`}
+                    onError={() => setMissingViews((prev) => ({ ...prev, classification_view: true }))}
+                    className="aspect-video w-full rounded border bg-muted object-contain"
+                  />
+                )}
+                <div className="font-mono text-[11px] text-muted-foreground">
+                  Class: {detail.predicted_class || "—"} | Mat: {detail.pole_material || "Unavailable"}
+                </div>
+              </CardContent>
+            </Card>
+          </div>
+
+          <Card>
+            <CardHeader>
+              <CardTitle className="text-sm">Multi-View Association Evidence & Manual View Reassignment</CardTitle>
+              <CardDescription className="text-xs">
+                Status: {String(cp.multi_view_association_status || detail.association_status)} · Mean Score:{" "}
+                {typeof cp.mean_association_score === "number" ? cp.mean_association_score.toFixed(3) : "—"}
+              </CardDescription>
+            </CardHeader>
+            <CardContent className="space-y-3 text-xs">
+              {memberScores.length > 0 && (
+                <div className="overflow-x-auto rounded border">
+                  <table className="w-full text-left text-[11px] font-mono">
+                    <thead className="border-b bg-muted text-muted-foreground">
+                      <tr>
+                        <th className="p-1.5">Image</th>
+                        <th className="p-1.5">Composite</th>
+                        <th className="p-1.5">Temporal</th>
+                        <th className="p-1.5">Sequence</th>
+                        <th className="p-1.5">Spatial</th>
+                        <th className="p-1.5">Orientation</th>
+                        <th className="p-1.5">Visual</th>
+                        <th className="p-1.5">Structural</th>
+                      </tr>
+                    </thead>
+                    <tbody className="divide-y">
+                      {memberScores.map((ms, idx) => (
+                        <tr key={idx}>
+                          <td className="p-1.5">{String(ms.filename || "—")}</td>
+                          <td className="p-1.5 font-bold">{Number(ms.composite_score ?? 0).toFixed(3)}</td>
+                          <td className="p-1.5">{Number(ms.temporal_consistency ?? 0).toFixed(3)}</td>
+                          <td className="p-1.5">{Number(ms.capture_sequence_consistency ?? 0).toFixed(3)}</td>
+                          <td className="p-1.5">{Number(ms.spatial_consistency ?? 0).toFixed(3)}</td>
+                          <td className="p-1.5">{Number(ms.camera_orientation_consistency ?? 0).toFixed(3)}</td>
+                          <td className="p-1.5">{Number(ms.visual_similarity ?? 0).toFixed(3)}</td>
+                          <td className="p-1.5">{Number(ms.pole_structural_consistency ?? 0).toFixed(3)}</td>
+                        </tr>
+                      ))}
+                    </tbody>
+                  </table>
+                </div>
+              )}
+
+              {scanImages.length > 0 && (
+                <div className="space-y-2 rounded border bg-muted/20 p-3">
+                  <div className="font-semibold">Correct Multi-View Image Associations (No Inference Rerun)</div>
+                  <div className="grid gap-2 sm:grid-cols-3">
+                    <div>
+                      <label className="mb-1 block text-[11px]">Reassign Full View</label>
+                      <select
+                        value={selFullPath}
+                        onChange={(e) => setSelFullPath(e.target.value)}
+                        className="w-full rounded border bg-background px-2 py-1 text-xs"
+                      >
+                        <option value="">Keep current ({String(cp.full_view_filename || "none")})</option>
+                        {scanImages.map((si) => (
+                          <option key={si.file_path} value={si.file_path}>
+                            {si.filename}
+                          </option>
+                        ))}
+                      </select>
+                    </div>
+                    <div>
+                      <label className="mb-1 block text-[11px]">Reassign Top View (GPS)</label>
+                      <select
+                        value={selTopPath}
+                        onChange={(e) => setSelTopPath(e.target.value)}
+                        className="w-full rounded border bg-background px-2 py-1 text-xs"
+                      >
+                        <option value="">Keep current ({String(cp.top_view_filename || "none")})</option>
+                        {scanImages.map((si) => (
+                          <option key={si.file_path} value={si.file_path}>
+                            {si.filename}
+                          </option>
+                        ))}
+                      </select>
+                    </div>
+                    <div>
+                      <label className="mb-1 block text-[11px]">Reassign Front View</label>
+                      <select
+                        value={selFrontPath}
+                        onChange={(e) => setSelFrontPath(e.target.value)}
+                        className="w-full rounded border bg-background px-2 py-1 text-xs"
+                      >
+                        <option value="">Keep current ({String(cp.front_view_filename || "none")})</option>
+                        {scanImages.map((si) => (
+                          <option key={si.file_path} value={si.file_path}>
+                            {si.filename}
+                          </option>
+                        ))}
+                      </select>
+                    </div>
+                  </div>
+                  <div className="flex flex-wrap items-center gap-2 pt-1">
+                    <Button size="xs" variant="outline" disabled={savingAssoc} onClick={() => void handleSaveMultiViewCorrection(false)}>
+                      Save Association
+                    </Button>
+                    <Button size="xs" disabled={savingAssoc} onClick={() => void handleSaveMultiViewCorrection(true)}>
+                      {savingAssoc ? "Saving..." : "Save & Regenerate Exports"}
+                    </Button>
+                    {assocMsg && <span className="text-[11px] text-emerald-700">{assocMsg}</span>}
+                  </div>
+                </div>
+              )}
+            </CardContent>
+          </Card>
+        </div>
+      ) : (
       <div className="grid gap-4 md:grid-cols-2">
         <Card>
           <CardHeader>
@@ -207,6 +479,7 @@ export default function AssetDetailPage() {
           </CardContent>
         </Card>
       </div>
+      )}
 
       {/* Classification, Geolocation & Provenance */}
       <div className="grid gap-4 lg:grid-cols-3">
