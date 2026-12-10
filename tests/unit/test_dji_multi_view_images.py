@@ -362,12 +362,12 @@ def test_multi_view_full_e2e_pipeline_excel_export_reports_and_manual_reassignme
         hdrs = [ws.cell(row=1, column=c).value for c in range(1, ws.max_column + 1)]
         row1 = {hdrs[i]: ws.cell(row=2, column=i + 1).value for i in range(len(hdrs))}
         wb.close()
-        assert len(hdrs) == 115
+        assert len(hdrs) == 81
         assert row1["drone_image_reference"] == "DJI_20261015122710_0352_D.JPG"
         assert row1["landmark"] == "Itwara_MV"
         assert row1["address"] == "Itwara_MV"
-        assert abs(float(row1["location_code_y"]) - 19.839676) < 1e-4
-        assert abs(float(row1["location_code_x"]) - 75.877646) < 1e-4
+        assert abs(float(row1["location_code_x"]) - 19.839676) < 1e-4
+        assert abs(float(row1["location_code_y"]) - 75.877646) < 1e-4
         assert row1["pole_height"] == 11 and row1["clearance_from_ground"] == 11
 
         # Verify preview API + manual image reassignment + zero-inference export regeneration

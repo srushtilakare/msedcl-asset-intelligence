@@ -1,4 +1,9 @@
-"""Phase 8: Centralized Unified 115-Column MSEDCL Business Excel Schema & Field Mapping Engine."""
+"""Centralized Category-Specific MSEDCL Business Excel Schema & Field Mapping Engine (v4.0).
+
+Authoritative source: `Attribute Details.xlsx` (Sheet1 ONLY).
+- HT, DTC, HT-LT Composite: 81 ordered common attributes
+- LT: 81 ordered common attributes + 26 LT-only attributes = 107 total columns
+"""
 
 from __future__ import annotations
 
@@ -20,25 +25,114 @@ from backend.app.engines.geolocation.geo_utils import is_valid_coordinate
 
 DEFAULT_UNIFIED_SCHEMA_PATH = PROJECT_ROOT / "configs" / "unified_excel_schema.yaml"
 VALID_WORKBOOK_CATEGORIES = ("HT", "LT", "DTC", "HTLT")
+EXPECTED_CATEGORY_COLUMN_COUNTS = {
+    "HT": 81,
+    "LT": 107,
+    "DTC": 81,
+    "HTLT": 81,
+}
+
+VLM_OWNED_COLUMNS: tuple[str, ...] = (
+    "cut_point",
+    "end_point",
+    "cable_line_placement",
+    "pole_structure",
+    "pole_support",
+    "stay_insulator",
+    "number_of_stays",
+    "number_of_stay_insulators",
+    "cross_arm_type",
+    "number_of_cross_arms",
+    "street_light_fixture",
+    "junction_box_fuse_set",
+    "no_of_circuits",
+    "insulator_type",
+    "lt_tap_off",
+    "neutral_provided",
+    "line_crossing_type",
+    "crossing_details",
+    "lean_tilt_observed",
+    "tree_encroachment",
+)
+
+_PLACEHOLDER_STRINGS = {
+    "none",
+    "null",
+    "nan",
+    "na",
+    "n/a",
+    "n.a.",
+    "tbd",
+    "unknown",
+    "pending",
+    "vlm",
+    "only for lt sheet",
+    "kept empty for now",
+}
 
 
 def load_unified_excel_schema(schema_path: str | Path | None = None) -> dict[str, Any]:
     """
-    Load and validate the single authoritative 115-column unified business Excel schema.
+    Load and validate the central v4 Sheet1 business Excel schema configuration.
 
-    Raises ValueError on duplicate headers, unsupported category rules, or blank-lock violations.
+    Resolves category-specific column lists without duplicating common attributes:
+    - HT / DTC / HTLT: 81 common columns
+    - LT: 81 common columns + 26 LT-only columns = 107 columns
+    Raises ValueError on duplicate headers, category count mismatches, or VLM/blank-lock conflicts.
     """
     path = Path(schema_path) if schema_path else DEFAULT_UNIFIED_SCHEMA_PATH
     if not path.is_file():
         raise FileNotFoundError(f"Unified Excel schema configuration not found: {path}")
 
     raw = yaml.safe_load(path.read_text(encoding="utf-8")) or {}
-    columns = raw.get("columns") or []
-    if not isinstance(columns, list) or not columns:
-        raise ValueError("Unified Excel schema must define a non-empty ordered 'columns' list.")
+    common_cols = raw.get("common_columns")
+    lt_only_cols = raw.get("lt_only_columns") or []
+    cat_schemas = raw.get("category_schemas") or {}
+
+    if isinstance(common_cols, list) and common_cols:
+        group_map = {
+            "common_columns": list(common_cols),
+            "lt_only_columns": list(lt_only_cols),
+        }
+        all_columns = list(common_cols) + list(lt_only_cols)
+        columns_by_category: dict[str, list[dict[str, Any]]] = {}
+        for cat_key in VALID_WORKBOOK_CATEGORIES:
+            cat_cfg = cat_schemas.get(cat_key) or {}
+            groups = cat_cfg.get("column_groups") or (
+                ["common_columns", "lt_only_columns"] if cat_key == "LT" else ["common_columns"]
+            )
+            cat_cols: list[dict[str, Any]] = []
+            for grp_name in groups:
+                if grp_name not in group_map:
+                    raise ValueError(f"Unknown column group '{grp_name}' referenced by category '{cat_key}'.")
+                cat_cols.extend(group_map[grp_name])
+            seen_cat: set[str] = set()
+            for idx, col in enumerate(cat_cols, start=1):
+                if not isinstance(col, dict) or not col.get("header"):
+                    raise ValueError(f"Column #{idx} in category '{cat_key}' is missing 'header'.")
+                hdr = str(col["header"])
+                if hdr in seen_cat:
+                    raise ValueError(f"Duplicate column header in unified Excel schema ({cat_key}): {hdr!r}")
+                seen_cat.add(hdr)
+            exp_cnt = int(cat_cfg.get("expected_column_count") or EXPECTED_CATEGORY_COLUMN_COUNTS[cat_key])
+            if len(cat_cols) != exp_cnt:
+                raise ValueError(
+                    f"Category '{cat_key}' expected {exp_cnt} columns but resolved {len(cat_cols)}."
+                )
+            columns_by_category[cat_key] = cat_cols
+        raw["columns_by_category"] = columns_by_category
+        raw["all_unique_columns"] = all_columns
+        raw["columns"] = list(common_cols)
+    else:
+        flat_cols = raw.get("columns") or []
+        if not isinstance(flat_cols, list) or not flat_cols:
+            raise ValueError("Unified Excel schema must define 'common_columns' or a non-empty 'columns' list.")
+        all_columns = list(flat_cols)
+        raw["columns_by_category"] = {c: list(flat_cols) for c in VALID_WORKBOOK_CATEGORIES}
+        raw["all_unique_columns"] = list(flat_cols)
 
     seen_headers: set[str] = set()
-    for idx, col in enumerate(columns, start=1):
+    for idx, col in enumerate(all_columns, start=1):
         if not isinstance(col, dict) or not col.get("header"):
             raise ValueError(f"Column #{idx} in unified schema is missing 'header'.")
         hdr = str(col["header"])
@@ -47,20 +141,24 @@ def load_unified_excel_schema(schema_path: str | Path | None = None) -> dict[str
         seen_headers.add(hdr)
 
     blank_locked = set(raw.get("blank_locked_columns") or [])
-    required_locked = {"pole_number_id", "id", "nin", "asset_id"}
-    if not required_locked.issubset(blank_locked):
+    if "pole_number_id" not in blank_locked:
         raise ValueError(
-            f"Unified schema must lock required blank fields {sorted(required_locked)}; got {sorted(blank_locked)}"
+            f"Unified schema must lock required blank field 'pole_number_id'; got {sorted(blank_locked)}"
         )
-    for req_lock in required_locked:
+    for req_lock in blank_locked:
         if req_lock not in seen_headers:
-            raise ValueError(f"Required blank-locked column '{req_lock}' missing from schema headers.")
+            raise ValueError(f"Blank-locked column '{req_lock}' missing from schema headers.")
 
+    vlm_owned = set(raw.get("vlm_owned_columns") or VLM_OWNED_COLUMNS)
     global_defaults = raw.get("global_defaults") or {}
     cat_defaults = raw.get("category_defaults") or {}
     for col in blank_locked:
         if col in global_defaults:
             raise ValueError(f"Conflicting default for blank-locked column '{col}' in global_defaults.")
+    for col in vlm_owned:
+        if col in global_defaults and _clean_blank_string(global_defaults[col]) is not None:
+            raise ValueError(f"VLM-owned column '{col}' must not have a global default.")
+
     for cat_key, cat_map in cat_defaults.items():
         if cat_key not in VALID_WORKBOOK_CATEGORIES:
             raise ValueError(f"Unsupported category in category_defaults: {cat_key!r}")
@@ -69,8 +167,23 @@ def load_unified_excel_schema(schema_path: str | Path | None = None) -> dict[str
         for col in blank_locked:
             if col in cat_map:
                 raise ValueError(f"Conflicting default for blank-locked column '{col}' in category '{cat_key}'.")
+        for col in vlm_owned:
+            if col in cat_map and _clean_blank_string(cat_map[col]) is not None:
+                raise ValueError(
+                    f"VLM-owned column '{col}' must not have an automatic category default in '{cat_key}'."
+                )
 
     return raw
+
+
+def get_category_columns(schema: dict[str, Any], workbook_category: str) -> list[dict[str, Any]]:
+    """Return ordered schema column descriptors specific to `workbook_category`."""
+    if workbook_category not in VALID_WORKBOOK_CATEGORIES:
+        raise ValueError(f"Invalid workbook category: {workbook_category}")
+    by_cat = schema.get("columns_by_category") or {}
+    if workbook_category in by_cat:
+        return list(by_cat[workbook_category])
+    return list(schema.get("columns") or [])
 
 
 def route_class_to_workbook_category(effective_class: str | None) -> str | None:
@@ -99,7 +212,7 @@ def extract_input_folder_basename(source_folder: str | None) -> tuple[str | None
     if source_folder is None:
         return None, "missing_original_input_folder"
     raw = str(source_folder).strip()
-    if not raw or raw.lower() in {"none", "null", "nan", "na", "n/a", "tbd", "unknown"}:
+    if not raw or raw.lower() in _PLACEHOLDER_STRINGS:
         return None, "missing_original_input_folder"
     trimmed = raw.rstrip("\\/")
     if not trimmed or (len(trimmed) == 2 and trimmed[1] == ":"):
@@ -117,7 +230,7 @@ def extract_input_folder_basename(source_folder: str | None) -> tuple[str | None
 
 
 def _clean_blank_string(val: Any) -> Any:
-    """Convert literal placeholder strings (`None`, `null`, `NaN`, `N/A`, `TBD`, `Unknown`) to empty None."""
+    """Normalize empty/placeholder strings (`None`, `null`, `NaN`, `N/A`, `VLM`, etc.) to `None`."""
     if val is None:
         return None
     if isinstance(val, bool):
@@ -128,34 +241,36 @@ def _clean_blank_string(val: Any) -> Any:
         return val
     if isinstance(val, str):
         s = val.strip()
-        if not s or s.lower() in {"none", "null", "nan", "na", "n/a", "tbd", "unknown"}:
+        if not s or s.lower() in _PLACEHOLDER_STRINGS:
             return None
         return sanitize_spreadsheet_text(s)
     return val
 
 
-def map_asset_to_unified_row(
+def map_asset_with_provenance(
     asset_row: dict[str, Any],
     *,
     workbook_category: str,
     exported_image_filename: str | None,
     schema: dict[str, Any],
-) -> tuple[dict[str, Any], dict[str, str]]:
+) -> tuple[dict[str, Any], dict[str, str], list[dict[str, Any]]]:
     """
-    Map one physical asset into exact ordered 115-column values plus per-field provenance.
-
-    Returns `(column_values, provenance_by_column)`.
-    Never fabricates IDs, coordinates, drone-as-pole altitude, composite outputs, or PSJ typos.
+    Map one physical asset into exact category-specific Sheet1 ordered values,
+    per-field provenance, and any manual-rule conflicts.
     """
     if workbook_category not in VALID_WORKBOOK_CATEGORIES:
         raise ValueError(f"Invalid workbook category: {workbook_category}")
 
-    columns = schema["columns"]
+    columns = get_category_columns(schema, workbook_category)
     blank_locked = set(schema.get("blank_locked_columns") or [])
     blank_pending = set(schema.get("blank_pending_columns") or [])
+    vlm_owned = set(schema.get("vlm_owned_columns") or VLM_OWNED_COLUMNS)
+    explicit_blank_for_cat: dict[str, str] = dict(
+        (schema.get("explicit_blank_rules") or {}).get(workbook_category) or {}
+    )
+    preserved_for_cat = set((schema.get("preserved_legacy_rules") or {}).get(workbook_category) or [])
     global_defaults: dict[str, Any] = dict(schema.get("global_defaults") or {})
     cat_defaults: dict[str, Any] = dict((schema.get("category_defaults") or {}).get(workbook_category) or {})
-    safety_sensitive = set(schema.get("safety_sensitive_default_columns") or [])
 
     eff_class = str(asset_row.get("predicted_asset_class") or asset_row.get("predicted_class") or "").strip().lower()
     lat = asset_row.get("latitude")
@@ -178,8 +293,8 @@ def map_asset_to_unified_row(
         _, display_mat = normalize_pole_material_value(str(raw_mat) if raw_mat is not None else None)
 
     coord_map = dict(schema.get("coordinate_mapping") or {})
-    x_source = str(coord_map.get("location_code_x") or "longitude").strip().lower()
-    y_source = str(coord_map.get("location_code_y") or "latitude").strip().lower()
+    x_source = str(coord_map.get("location_code_x") or "latitude").strip().lower()
+    y_source = str(coord_map.get("location_code_y") or "longitude").strip().lower()
     coord_decimals = int(coord_map.get("decimal_places") or 8)
 
     folder_base = _clean_blank_string(asset_row.get("input_folder_name"))
@@ -187,21 +302,47 @@ def map_asset_to_unified_row(
         folder_base, _ = extract_input_folder_basename(asset_row.get("source_folder"))
 
     manual_overrides = dict(asset_row.get("manual_field_overrides") or {})
+    validated_vlm = dict(asset_row.get("validated_vlm_values") or {})
+    extra_attrs = dict(asset_row.get("additional_attributes") or {})
 
-    voltage_level: str | None = None
+    # Pre-resolve landmark so address consistently equals landmark unless explicitly overridden
+    if "landmark" in manual_overrides and _clean_blank_string(manual_overrides["landmark"]) is not None:
+        resolved_landmark = str(_clean_blank_string(manual_overrides["landmark"]))
+        resolved_landmark_prov = "authorized_manual_correction"
+    else:
+        man_lm = _clean_blank_string(asset_row.get("landmark"))
+        if man_lm is not None and asset_row.get("landmark_manually_verified"):
+            resolved_landmark = str(man_lm)
+            resolved_landmark_prov = "authorized_manual_correction"
+        else:
+            resolved_landmark = str(folder_base) if folder_base is not None else None
+            resolved_landmark_prov = "survey_metadata" if folder_base is not None else "missing_information"
+
+    # Pre-resolve pole_height & clearance_from_ground together cleanly (no duplicate constants)
+    default_cat_height = cat_defaults.get("pole_height")
+    if "pole_height" in manual_overrides and _clean_blank_string(manual_overrides["pole_height"]) is not None:
+        raw_h = _clean_blank_string(manual_overrides["pole_height"])
+        effective_pole_height = int(round(float(raw_h))) if isinstance(raw_h, (int, float)) or str(raw_h).isdigit() else raw_h
+        effective_height_prov = "authorized_manual_correction"
+    elif default_cat_height is not None:
+        effective_pole_height = int(round(float(default_cat_height)))
+        effective_height_prov = "sheet1_business_default"
+    else:
+        effective_pole_height = None
+        effective_height_prov = "missing_information"
+
+    # Voltage level per Sheet1: HT -> "11kv"/"33kv"; DTC -> int 11; LT/HTLT -> empty
+    voltage_level: str | int | None = None
     if workbook_category == "HT":
         if eff_class == "11kv_pole":
-            voltage_level = "11kV"
+            voltage_level = "11kv"
         elif eff_class == "33kv_pole":
-            voltage_level = "33kV"
+            voltage_level = "33kv"
+    elif workbook_category == "DTC" and cat_defaults.get("voltage_level") is not None:
+        voltage_level = int(cat_defaults["voltage_level"])
 
     lat_val = round(float(lat), coord_decimals) if has_coords else None
     lon_val = round(float(lon), coord_decimals) if has_coords else None
-    dgps_str = (
-        f"{lat_val:.{coord_decimals}f}, {lon_val:.{coord_decimals}f}"
-        if (lat_val is not None and lon_val is not None)
-        else None
-    )
     axis_lookup = {"latitude": lat_val, "longitude": lon_val}
     loc_x_raw = axis_lookup.get(x_source)
     loc_y_raw = axis_lookup.get(y_source)
@@ -213,168 +354,258 @@ def map_asset_to_unified_row(
 
     values: dict[str, Any] = {}
     provenance: dict[str, str] = {}
+    conflicts: list[dict[str, Any]] = []
 
     for col in columns:
         hdr = str(col["header"])
 
+        # 1. Authorized manual corrections always preserved; flag conflicts with mandated rules instead of silent overwrite
+        if hdr in manual_overrides:
+            ov = _clean_blank_string(manual_overrides[hdr])
+            values[hdr] = ov
+            provenance[hdr] = "authorized_manual_correction" if ov is not None else "missing_information"
+            if ov is not None:
+                if hdr in blank_locked:
+                    conflicts.append(
+                        {
+                            "field": hdr,
+                            "manual_value": ov,
+                            "mandated_rule": "blank_locked",
+                            "resolution": "preserved_manual_correction_conflict_reported",
+                        }
+                    )
+                elif hdr in explicit_blank_for_cat:
+                    conflicts.append(
+                        {
+                            "field": hdr,
+                            "manual_value": ov,
+                            "mandated_rule": f"explicit_blank ({explicit_blank_for_cat[hdr]})",
+                            "resolution": "preserved_manual_correction_conflict_reported",
+                        }
+                    )
+                elif hdr in cat_defaults and _clean_blank_string(cat_defaults[hdr]) is not None and str(ov) != str(cat_defaults[hdr]):
+                    conflicts.append(
+                        {
+                            "field": hdr,
+                            "manual_value": ov,
+                            "mandated_rule": f"sheet1_category_default ({cat_defaults[hdr]})",
+                            "resolution": "preserved_manual_correction_conflict_reported",
+                        }
+                    )
+                elif hdr in global_defaults and str(ov) != str(global_defaults[hdr]):
+                    conflicts.append(
+                        {
+                            "field": hdr,
+                            "manual_value": ov,
+                            "mandated_rule": f"sheet1_common_default ({global_defaults[hdr]})",
+                            "resolution": "preserved_manual_correction_conflict_reported",
+                        }
+                    )
+            continue
+
+        # 2. Explicit locked or per-category explicit blank instructions (e.g., DTC shared_double_supply)
         if hdr in blank_locked:
             values[hdr] = None
             provenance[hdr] = "blank_locked"
             continue
 
-        if hdr in manual_overrides:
-            ov = _clean_blank_string(manual_overrides[hdr])
-            values[hdr] = ov
-            provenance[hdr] = "manual_verified" if ov is not None else "unavailable_blank"
-            continue
-
-        if hdr in blank_pending:
+        if hdr in explicit_blank_for_cat:
             values[hdr] = None
-            provenance[hdr] = "unavailable_pending_blank"
+            provenance[hdr] = "explicit_blank_rule"
             continue
 
-        if hdr in {"landmark", "address"}:
-            man_val = _clean_blank_string(asset_row.get(hdr))
-            if man_val is not None and asset_row.get(f"{hdr}_manually_verified"):
-                values[hdr] = str(man_val)
-                provenance[hdr] = "manual_verified"
+        # 3. VLM-owned fields: leave empty unless a validated VLM result is supplied
+        if hdr in vlm_owned:
+            vlm_cand = _clean_blank_string(validated_vlm.get(hdr))
+            if vlm_cand is None and hdr in extra_attrs and isinstance(extra_attrs[hdr], dict):
+                e_blk = extra_attrs[hdr]
+                if str(e_blk.get("status") or "").lower() == "validated_vlm_result":
+                    vlm_cand = _clean_blank_string(e_blk.get("value"))
+            if vlm_cand is not None:
+                values[hdr] = vlm_cand
+                provenance[hdr] = "validated_vlm_result"
             else:
-                values[hdr] = str(folder_base) if folder_base is not None else None
-                provenance[hdr] = "input_folder_metadata" if folder_base is not None else "unavailable_blank"
+                values[hdr] = None
+                provenance[hdr] = "vlm_owned_blank"
             continue
 
-        is_image_source = str(asset_row.get("source_type") or "") == "geotagged_images"
-        coord_prov = (
-            "manual_verified"
-            if coord_status == "verified"
-            else ("image_metadata_exif_or_xmp" if is_image_source else "model_or_srt_estimate")
-        )
-
-        if hdr == "location_code_x":
-            values[hdr] = loc_x_str
-            provenance[hdr] = coord_prov if loc_x_str is not None else "unavailable_blank"
-            continue
-
-        if hdr == "location_code_y":
-            values[hdr] = loc_y_str
-            provenance[hdr] = coord_prov if loc_y_str is not None else "unavailable_blank"
-            continue
-
+        # 4. System-generated & dynamic fields
         if hdr == "substation_code":
             v = _clean_blank_string(asset_row.get("substation_code"))
             values[hdr] = str(v) if v is not None else None
-            provenance[hdr] = "survey_metadata" if v is not None else "unavailable_blank"
+            provenance[hdr] = "survey_metadata" if v is not None else "missing_information"
             continue
 
         if hdr == "feeder_code":
             v = _clean_blank_string(asset_row.get("feeder_code"))
             values[hdr] = str(v) if v is not None else None
-            provenance[hdr] = "survey_metadata" if v is not None else "unavailable_blank"
+            provenance[hdr] = "survey_metadata" if v is not None else "missing_information"
             continue
 
-        is_image_source = str(asset_row.get("source_type") or "") == "geotagged_images"
+        if hdr == "landmark":
+            values[hdr] = resolved_landmark
+            provenance[hdr] = resolved_landmark_prov
+            continue
+
+        if hdr == "address":
+            man_addr = _clean_blank_string(asset_row.get("address"))
+            if man_addr is not None and asset_row.get("address_manually_verified"):
+                values[hdr] = str(man_addr)
+                provenance[hdr] = "authorized_manual_correction"
+            else:
+                values[hdr] = resolved_landmark
+                provenance[hdr] = "derived_field" if resolved_landmark is not None else "missing_information"
+            continue
+
+        coord_prov = (
+            "authorized_manual_correction"
+            if coord_status == "verified"
+            else "geolocation"
+        )
+
         if hdr == "latitude":
             values[hdr] = lat_val
-            provenance[hdr] = (
-                "manual_verified" if (lat_val is not None and coord_status == "verified")
-                else (
-                    ("image_metadata_exif_or_xmp" if is_image_source else "model_or_srt_estimate")
-                    if lat_val is not None
-                    else "unavailable_blank"
-                )
-            )
+            provenance[hdr] = coord_prov if lat_val is not None else "missing_information"
             continue
 
         if hdr == "longitude":
             values[hdr] = lon_val
-            provenance[hdr] = (
-                "manual_verified" if (lon_val is not None and coord_status == "verified")
-                else (
-                    ("image_metadata_exif_or_xmp" if is_image_source else "model_or_srt_estimate")
-                    if lon_val is not None
-                    else "unavailable_blank"
-                )
-            )
+            provenance[hdr] = coord_prov if lon_val is not None else "missing_information"
             continue
 
-        if hdr == "dgps_coordinates":
-            values[hdr] = dgps_str
-            provenance[hdr] = (
-                "manual_verified_coordinate_pair" if (dgps_str is not None and coord_status == "verified")
-                else (
-                    ("image_gps_coordinate_pair_not_survey_dgps" if is_image_source else "srt_derived_coordinate_pair_not_survey_dgps")
-                    if dgps_str is not None
-                    else "unavailable_blank"
-                )
-            )
+        if hdr == "location_code_x":
+            values[hdr] = loc_x_str
+            provenance[hdr] = coord_prov if loc_x_str is not None else "missing_information"
+            continue
+
+        if hdr == "location_code_y":
+            values[hdr] = loc_y_str
+            provenance[hdr] = coord_prov if loc_y_str is not None else "missing_information"
             continue
 
         if hdr == "drone_image_reference":
             img_name = _clean_blank_string(exported_image_filename)
             values[hdr] = Path(str(img_name)).name if img_name is not None else None
-            provenance[hdr] = "exported_full_pole_filename" if values[hdr] is not None else "unavailable_blank"
+            provenance[hdr] = "derived_field" if values[hdr] is not None else "missing_information"
             continue
 
         if hdr == "pole_type":
             values[hdr] = display_mat
             if display_mat is not None:
                 provenance[hdr] = (
-                    "manual_verified"
-                    if mat_verified
-                    else "model_prediction"
+                    "authorized_manual_correction" if mat_verified else "material_classification"
                 )
             else:
-                provenance[hdr] = "unavailable_blank"
+                provenance[hdr] = "missing_information"
+            continue
+
+        if hdr == "pole_height":
+            values[hdr] = effective_pole_height
+            provenance[hdr] = effective_height_prov
+            continue
+
+        if hdr == "clearance_from_ground":
+            values[hdr] = effective_pole_height
+            provenance[hdr] = "derived_field" if effective_pole_height is not None else "missing_information"
             continue
 
         if hdr == "voltage_level":
             values[hdr] = voltage_level
             if voltage_level is not None:
-                provenance[hdr] = (
-                    "manual_verified" if asset_row.get("class_manually_verified") else "model_prediction"
-                )
+                if workbook_category == "DTC":
+                    provenance[hdr] = "sheet1_business_default"
+                else:
+                    provenance[hdr] = (
+                        "authorized_manual_correction"
+                        if asset_row.get("class_manually_verified")
+                        else "electrical_classification"
+                    )
             else:
-                provenance[hdr] = "not_applicable_or_unavailable_blank"
+                provenance[hdr] = "missing_information"
+            continue
+
+        if hdr == "pole_category":
+            raw_pc = _clean_blank_string(cat_defaults.get("pole_category"))
+            values[hdr] = raw_pc
+            if raw_pc is not None:
+                if hdr in preserved_for_cat:
+                    provenance[hdr] = (
+                        "authorized_manual_correction"
+                        if asset_row.get("class_manually_verified")
+                        else "preserved_legacy_mapping"
+                    )
+                else:
+                    provenance[hdr] = (
+                        "authorized_manual_correction"
+                        if asset_row.get("class_manually_verified")
+                        else "electrical_classification"
+                    )
+            else:
+                provenance[hdr] = "missing_information"
             continue
 
         if hdr == "verification_by":
             values[hdr] = manual_reviewer
-            provenance[hdr] = "manual_verified" if manual_reviewer is not None else "unavailable_blank"
+            provenance[hdr] = "authorized_manual_correction" if manual_reviewer is not None else "missing_information"
             continue
 
         if hdr == "verification_date":
             values[hdr] = manual_date
-            provenance[hdr] = "manual_verified" if manual_date is not None else "unavailable_blank"
+            provenance[hdr] = "authorized_manual_correction" if manual_date is not None else "missing_information"
             continue
 
-        # Category-specific approved business defaults precede global defaults
+        # 5. Category defaults & Preserved legacy rules before pending-blank fallback
         if hdr in cat_defaults:
             raw_cat_val = _clean_blank_string(cat_defaults[hdr])
             values[hdr] = raw_cat_val
             if raw_cat_val is None:
-                provenance[hdr] = "unavailable_blank"
+                provenance[hdr] = "explicit_blank_rule"
+            elif hdr in preserved_for_cat:
+                provenance[hdr] = "preserved_legacy_mapping"
             else:
-                provenance[hdr] = (
-                    "business_default_safety_reviewable" if hdr in safety_sensitive else "business_default"
-                )
+                provenance[hdr] = "sheet1_business_default"
             continue
 
         if hdr in global_defaults:
             raw_glob_val = _clean_blank_string(global_defaults[hdr])
             values[hdr] = raw_glob_val
-            if raw_glob_val is None:
-                provenance[hdr] = "unavailable_blank"
-            else:
-                provenance[hdr] = (
-                    "business_default_safety_reviewable" if hdr in safety_sensitive else "business_default"
-                )
+            provenance[hdr] = "sheet1_business_default" if raw_glob_val is not None else "explicit_blank_rule"
             continue
 
-        # Unsupported optional field -> strictly genuine empty cell
-        values[hdr] = None
-        provenance[hdr] = "unavailable_blank"
+        # 6. Pending / optional fields (e.g., gis_feature_id if supplied, else genuine empty cell)
+        if hdr in blank_pending:
+            values[hdr] = None
+            provenance[hdr] = "explicit_blank_rule"
+            continue
 
-    return values, provenance
+        if hdr == "gis_feature_id":
+            gis_id = _clean_blank_string(asset_row.get("gis_feature_id"))
+            if gis_id is not None:
+                values[hdr] = gis_id
+                provenance[hdr] = "preserved_legacy_mapping"
+                continue
+
+        values[hdr] = None
+        provenance[hdr] = "missing_information"
+
+    return values, provenance, conflicts
+
+
+def map_asset_to_unified_row(
+    asset_row: dict[str, Any],
+    *,
+    workbook_category: str,
+    exported_image_filename: str | None,
+    schema: dict[str, Any],
+) -> tuple[dict[str, Any], dict[str, str]]:
+    """Backward-compatible wrapper returning `(column_values, provenance_by_column)`."""
+    vals, prov, _ = map_asset_with_provenance(
+        asset_row,
+        workbook_category=workbook_category,
+        exported_image_filename=exported_image_filename,
+        schema=schema,
+    )
+    return vals, prov
 
 
 def compute_category_column_coverage_report(
@@ -383,73 +614,83 @@ def compute_category_column_coverage_report(
     sample_mapped_rows_by_category: dict[str, list[dict[str, Any]]] | None = None,
 ) -> dict[str, Any]:
     """
-    Partition all 115 unified schema columns into mutually exclusive configuration coverage buckets
-    per category (`HT`, `LT`, `DTC`, `HTLT`), without double counting.
+    Partition each category's exact Sheet1 schema columns (HT=81, LT=107, DTC=81, HTLT=81)
+    into mutually exclusive configuration coverage buckets without double counting.
     """
     sch = schema or load_unified_excel_schema()
-    columns = sch["columns"]
-    total_cols = len(columns)
     blank_locked = set(sch.get("blank_locked_columns") or [])
     blank_pending = set(sch.get("blank_pending_columns") or [])
+    vlm_owned = set(sch.get("vlm_owned_columns") or VLM_OWNED_COLUMNS)
+    explicit_blanks = sch.get("explicit_blank_rules") or {}
+    preserved_rules = sch.get("preserved_legacy_rules") or {}
     global_defaults = sch.get("global_defaults") or {}
     cat_defaults_all = sch.get("category_defaults") or {}
 
     per_category: dict[str, Any] = {}
     for cat in VALID_WORKBOOK_CATEGORIES:
+        columns = get_category_columns(sch, cat)
+        total_cols = len(columns)
         cat_defaults = cat_defaults_all.get(cat) or {}
+        cat_preserved = set(preserved_rules.get(cat) or [])
+        cat_explicit_blank = set((explicit_blanks.get(cat) or {}).keys())
+
         groups: dict[str, list[str]] = {
-            "business_defaults": [],
+            "sheet1_business_defaults": [],
+            "preserved_legacy_mappings": [],
             "survey_metadata": [],
-            "input_folder_metadata": [],
             "gps_coordinates": [],
             "ai_model_predictions": [],
-            "other_existing_rules": [],
-            "intentionally_blank": [],
-            "remaining_for_vlm_or_manual": [],
+            "derived_and_existing_rules": [],
+            "vlm_owned": [],
+            "explicit_blank_or_pending": [],
+            "unspecified_empty_optional": [],
         }
+
         for col in columns:
             hdr = str(col["header"])
-            if hdr in blank_locked or hdr in blank_pending:
-                groups["intentionally_blank"].append(hdr)
-            elif hdr in {"substation_code", "feeder_code"}:
+            if hdr in blank_locked or hdr in blank_pending or hdr in cat_explicit_blank:
+                groups["explicit_blank_or_pending"].append(hdr)
+            elif hdr in vlm_owned:
+                groups["vlm_owned"].append(hdr)
+            elif hdr in {"substation_code", "feeder_code", "landmark"}:
                 groups["survey_metadata"].append(hdr)
-            elif hdr in {"landmark", "address"}:
-                groups["input_folder_metadata"].append(hdr)
-            elif hdr in {"latitude", "longitude", "location_code_x", "location_code_y", "dgps_coordinates"}:
+            elif hdr in {"latitude", "longitude", "location_code_x", "location_code_y"}:
                 groups["gps_coordinates"].append(hdr)
             elif hdr == "pole_type":
                 groups["ai_model_predictions"].append(hdr)
+            elif hdr == "pole_category":
+                if hdr in cat_preserved:
+                    groups["preserved_legacy_mappings"].append(hdr)
+                else:
+                    groups["ai_model_predictions"].append(hdr)
             elif hdr == "voltage_level":
-                # HT dynamically derives 11kV/33kV from classifier; LT/DTC/HTLT remain N/A blank
                 if cat == "HT":
                     groups["ai_model_predictions"].append(hdr)
+                elif cat == "DTC":
+                    groups["sheet1_business_defaults"].append(hdr)
                 else:
-                    groups["intentionally_blank"].append(hdr)
-            elif hdr in {"drone_image_reference", "verification_by", "verification_date"}:
-                groups["other_existing_rules"].append(hdr)
+                    groups["unspecified_empty_optional"].append(hdr)
+            elif hdr in {"address", "clearance_from_ground", "drone_image_reference", "verification_by", "verification_date"}:
+                groups["derived_and_existing_rules"].append(hdr)
             elif hdr in cat_defaults and _clean_blank_string(cat_defaults[hdr]) is not None:
-                groups["business_defaults"].append(hdr)
+                if hdr in cat_preserved:
+                    groups["preserved_legacy_mappings"].append(hdr)
+                else:
+                    groups["sheet1_business_defaults"].append(hdr)
             elif hdr in global_defaults and _clean_blank_string(global_defaults[hdr]) is not None:
-                groups["business_defaults"].append(hdr)
-            elif cat == "HTLT" and hdr in {"pole_height", "clearance_from_ground", "surveyor_remarks", "guarding", "jumper_type", "crossing_details"}:
-                groups["intentionally_blank"].append(hdr)
-            elif (
-                (cat == "LT" and hdr in {"surveyor_remarks", "jumper_type"})
-                or (cat == "DTC" and hdr in {"surveyor_remarks", "crossing_details"})
-                or (cat == "HT" and hdr == "crossing_details")
-            ):
-                groups["intentionally_blank"].append(hdr)
+                groups["sheet1_business_defaults"].append(hdr)
             else:
-                groups["remaining_for_vlm_or_manual"].append(hdr)
+                groups["unspecified_empty_optional"].append(hdr)
 
         configured_populated_cols = (
-            len(groups["business_defaults"])
+            len(groups["sheet1_business_defaults"])
+            + len(groups["preserved_legacy_mappings"])
             + len(groups["survey_metadata"])
-            + len(groups["input_folder_metadata"])
             + len(groups["gps_coordinates"])
             + len(groups["ai_model_predictions"])
-            + len(groups["other_existing_rules"])
+            + len(groups["derived_and_existing_rules"])
         )
+
         runtime_non_empty_counts: dict[str, Any] | None = None
         if sample_mapped_rows_by_category and sample_mapped_rows_by_category.get(cat):
             s_rows = sample_mapped_rows_by_category[cat]
@@ -470,6 +711,8 @@ def compute_category_column_coverage_report(
             "total_columns": total_cols,
             "configured_populated_columns": configured_populated_cols,
             "configured_blank_or_vlm_columns": total_cols - configured_populated_cols,
+            "vlm_owned_columns_count": len(groups["vlm_owned"]),
+            "preserved_legacy_columns_count": len(groups["preserved_legacy_mappings"]),
             "configured_automation_percentage": round((configured_populated_cols / float(total_cols)) * 100.0, 2),
             "group_counts": {k: len(v) for k, v in groups.items()},
             "group_columns": groups,
@@ -477,7 +720,11 @@ def compute_category_column_coverage_report(
         }
 
     return {
-        "total_columns": total_cols,
+        "schema_version": sch.get("version"),
+        "common_columns_count": len(sch.get("common_columns") or []),
+        "lt_only_columns_count": len(sch.get("lt_only_columns") or []),
+        "total_unique_columns": len(sch.get("all_unique_columns") or []),
+        "category_column_counts": {c: per_category[c]["total_columns"] for c in VALID_WORKBOOK_CATEGORIES},
         "categories": per_category,
     }
 
@@ -487,18 +734,20 @@ def export_unified_category_workbook(
     *,
     mapped_rows: list[dict[str, Any]],
     sheet_name: str,
+    workbook_category: str = "HT",
     schema: dict[str, Any] | None = None,
 ) -> Path:
     """
-    Write one clean category `.xlsx` workbook following the authoritative 115-column unified schema.
+    Write one clean category `.xlsx` workbook following its category-specific Sheet1 schema
+    (`HT`/`DTC`/`HTLT`: 81 columns; `LT`: 107 columns).
 
     Guarantees:
     - Exact 1 header row, 0 embedded images, 0 merged cells, 0 formula-injection hazards.
-    - Genuine empty cells (`None`) for all unsupported / blank-locked fields.
-    - Header-only valid `.xlsx` when `mapped_rows` is empty.
+    - Genuine empty cells (`None`) for all empty / VLM-owned / locked fields.
+    - Header-only valid `.xlsx` with exact category column count when `mapped_rows` is empty.
     """
     sch = schema or load_unified_excel_schema()
-    columns = sch["columns"]
+    columns = get_category_columns(sch, workbook_category)
     out = Path(output_path)
     out.parent.mkdir(parents=True, exist_ok=True)
 
@@ -526,12 +775,15 @@ def export_unified_category_workbook(
             hdr = str(col_def["header"])
             val = _clean_blank_string(rdict.get(hdr))
             cell = ws.cell(row=row_idx, column=col_idx)
+            dtype = col_def.get("data_type")
             if val is None:
                 cell.value = None
-            elif col_def.get("data_type") == "int":
+            elif dtype == "int":
                 cell.value = int(round(float(val)))
-            elif col_def.get("data_type") == "float":
+            elif dtype == "float":
                 cell.value = float(val)
+            elif dtype == "text_or_int" and isinstance(val, int) and not isinstance(val, bool):
+                cell.value = int(val)
             else:
                 cell.value = sanitize_spreadsheet_text(str(val))
             if col_def.get("number_format") and cell.value is not None:

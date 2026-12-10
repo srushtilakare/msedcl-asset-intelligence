@@ -249,10 +249,10 @@ def test_individual_pole_images_e2e_worker_and_unified_exports(tmp_path: Path, m
             ):
                 assert (rep_dir / rname).is_file(), f"Missing report: {rname}"
 
-            # Verify 115-column unified Excel & ZIP image matching
+            # Verify Sheet1 category-specific Excel & ZIP image matching
             fin_root = settings.output_dir / survey_id / "final_exports"
             val_rep = json.loads((fin_root / "reports" / "export_validation_report.json").read_text(encoding="utf-8"))
-            assert val_rep["schema_column_count"] == 115
+            assert val_rep["schema_column_counts_by_category"] == {"HT": 81, "LT": 107, "DTC": 81, "HTLT": 81}
             assert val_rep["included_assets_count"] == 2
             assert val_rep["missing_image_refs_count"] == 0
 
@@ -274,7 +274,8 @@ def test_individual_pole_images_e2e_worker_and_unified_exports(tmp_path: Path, m
             assert approved_pkg["validation_report"]["included_assets_count"] == 1
             assert approved_pkg["validation_report"]["excluded_assets_count"] == 1
             wb = openpyxl.load_workbook(approved_pkg["excel_paths"]["HT"] if gps_asset.predicted_class in {"11kv_pole", "33kv_pole"} else approved_pkg["excel_paths"]["LT"] if gps_asset.predicted_class == "lt_pole" else approved_pkg["excel_paths"]["DTC"])
-            assert wb.active.max_column == 115 and wb.active.max_row == 2
+            exp_cols = 107 if gps_asset.predicted_class == "lt_pole" else 81
+            assert wb.active.max_column == exp_cols and wb.active.max_row == 2
             wb.close()
     finally:
         app.dependency_overrides.clear()

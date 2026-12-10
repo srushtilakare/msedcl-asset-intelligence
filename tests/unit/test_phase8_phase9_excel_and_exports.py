@@ -13,7 +13,9 @@ import pytest
 
 from backend.app.engines.export.final_export_packager import generate_final_export_package
 from backend.app.engines.export.unified_schema import (
+    EXPECTED_CATEGORY_COLUMN_COUNTS,
     export_unified_category_workbook,
+    get_category_columns,
     load_unified_excel_schema,
     map_asset_to_unified_row,
 )
@@ -25,18 +27,22 @@ def _img(tmp_path: Path, name: str, w: int = 120, h: int = 340) -> Path:
     return p
 
 
-def test_unified_115_column_schema_validation_and_mapping_rules(tmp_path: Path):
+def test_unified_sheet1_category_schema_validation_and_mapping_rules(tmp_path: Path):
     schema = load_unified_excel_schema()
-    headers = [c["header"] for c in schema["columns"]]
-    assert len(headers) == 115
-    assert len(set(headers)) == 115
-    assert headers[-1] == "DTC Code"
-    for locked in ("pole_number_id", "id", "nin", "asset_id"):
-        assert locked in headers
+    ht_headers = [c["header"] for c in get_category_columns(schema, "HT")]
+    lt_headers = [c["header"] for c in get_category_columns(schema, "LT")]
+    dtc_headers = [c["header"] for c in get_category_columns(schema, "DTC")]
+    htlt_headers = [c["header"] for c in get_category_columns(schema, "HTLT")]
+    assert len(ht_headers) == len(set(ht_headers)) == 81
+    assert len(dtc_headers) == len(set(dtc_headers)) == 81
+    assert len(htlt_headers) == len(set(htlt_headers)) == 81
+    assert len(lt_headers) == len(set(lt_headers)) == 107
+    assert lt_headers[-1] == "line_master_feeder_info"
+    assert "pole_number_id" in ht_headers
 
     # Duplicate header detection
     bad_schema = copy.deepcopy(schema)
-    bad_schema["columns"].append({"header": "substation_code", "data_type": "text"})
+    bad_schema["common_columns"].append({"header": "substation_code", "data_type": "text"})
     import yaml
 
     bad_p = tmp_path / "bad_schema.yaml"
@@ -63,23 +69,19 @@ def test_unified_115_column_schema_validation_and_mapping_rules(tmp_path: Path):
         schema=schema,
     )
     assert vals["pole_number_id"] is None
-    assert vals["id"] is None
-    assert vals["nin"] is None
-    assert vals["asset_id"] is None
-    assert vals["location_code_x"] == "75.86928399"
-    assert vals["location_code_y"] == "19.83721412"
+    assert "id" not in vals and "DTC Code" not in vals
+    assert vals["location_code_x"] == "19.83721412"
+    assert vals["location_code_y"] == "75.86928399"
     assert vals["altitude"] is None
-    assert vals["DTC Code"] is None
     assert vals["pole_category"] == "HT"
-    assert vals["voltage_level"] == "33kV"
+    assert vals["voltage_level"] == "33kv"
     assert vals["pole_height"] == 11
     assert vals["clearance_from_ground"] == 11
     assert vals["pole_type"] == "PSC"
-    assert vals["dgps_coordinates"] == "19.83721412, 75.86928399"
     assert prov["pole_number_id"] == "blank_locked"
-    assert prov["scheme_name"] == "business_default"
-    assert prov["cross_arm_condition"] == "business_default_safety_reviewable"
-    assert prov["dgps_coordinates"] == "srt_derived_coordinate_pair_not_survey_dgps"
+    assert prov["scheme_name"] == "sheet1_business_default"
+    assert prov["cross_arm_condition"] == "sheet1_business_default"
+    assert prov["location_code_x"] == "geolocation"
 
     # Malformed "PSJ" must never leak into pole_type
     row_psj = {**row_ht, "pole_material": "PSJ"}
@@ -96,12 +98,13 @@ def test_unified_115_column_schema_validation_and_mapping_rules(tmp_path: Path):
         tmp_path / "HT_test.xlsx",
         mapped_rows=[vals],
         sheet_name="HT_Pole_Import",
+        workbook_category="HT",
         schema=schema,
     )
     wb = openpyxl.load_workbook(wb_path, data_only=True)
     ws = wb.active
     assert ws.max_row == 2
-    assert ws.max_column == 115
+    assert ws.max_column == 81
     assert ws["A2"].value == "'=SUB01"  # Formula injection escaped
     assert not ws._images
     assert not list(ws.merged_cells.ranges)
@@ -205,24 +208,20 @@ def test_phase9_category_exports_images_zips_and_reconciliation(tmp_path: Path):
     )
     vr = pkg["validation_report"]
     assert vr["validation_passed"] is True
-    assert vr["schema_column_count"] == 115
+    assert vr["schema_column_counts_by_category"] == EXPECTED_CATEGORY_COLUMN_COUNTS
     assert vr["excel_row_counts_by_category"] == {"HT": 2, "LT": 1, "DTC": 1, "HTLT": 1}
     assert vr["excluded_assets_count"] == 1  # POLE-0005 unverified composite excluded
     assert vr["image_counts_by_category"]["all_poles"] == 5
     assert vr["missing_image_refs_count"] == 0
     assert vr["duplicate_asset_references"] == 0
 
-    # Verify all 4 Excels share identical 115-column headers & zero embedded images
-    expected_headers = None
-    for xp in pkg["excel_paths"].values():
+    # Verify category-specific column counts (HT/DTC/HTLT = 81; LT = 107) & zero embedded images
+    for cat, xp in pkg["excel_paths"].items():
         wb = openpyxl.load_workbook(xp, data_only=True)
         ws = wb.active
         hdrs = [ws.cell(row=1, column=c).value for c in range(1, ws.max_column + 1)]
-        if expected_headers is None:
-            expected_headers = hdrs
-        else:
-            assert hdrs == expected_headers
-        assert len(hdrs) == 115
+        assert len(hdrs) == EXPECTED_CATEGORY_COLUMN_COUNTS[cat]
+        assert len(set(hdrs)) == len(hdrs)
         assert not ws._images
         wb.close()
 

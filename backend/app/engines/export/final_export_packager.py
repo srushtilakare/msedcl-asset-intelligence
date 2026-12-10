@@ -17,10 +17,12 @@ from backend.app.engines.export.excel_exporter import export_technical_excel_wor
 from backend.app.engines.export.gis_exporter import export_csv, export_geojson, export_json, export_kml
 from backend.app.engines.export.unified_schema import (
     VALID_WORKBOOK_CATEGORIES,
+    VLM_OWNED_COLUMNS,
     compute_category_column_coverage_report,
     export_unified_category_workbook,
+    get_category_columns,
     load_unified_excel_schema,
-    map_asset_to_unified_row,
+    map_asset_with_provenance,
     route_class_to_workbook_category,
 )
 
@@ -100,19 +102,24 @@ def generate_final_export_package(
 ) -> dict[str, Any]:
     """
     Build clean `final_exports/` deliverables inside `out_dir`:
-    - `excel/`: 4 category `.xlsx` files sharing the identical 115-column unified schema
+    - `excel/`: 4 category `.xlsx` files following category-specific Sheet1 schemas
+      (HT/DTC/Composite: 81 common columns; LT: 107 columns)
     - `images/`: class-wise full-pole folders + `all_poles/` (no top-view/annotated/duplicates)
     - `review/`: review-required & excluded asset reports
     - `gis/`: validated GeoJSON, KML, CSV, JSON (using lon, lat without fabrication)
-    - `reports/`: processing_report, technical_report.xlsx, export_validation_report.json, mapping_provenance.jsonl
+    - `reports/`: processing_report, technical_report.xlsx, export_validation_report.json, mapping_provenance.jsonl, schema_mapping_provenance_report.json
     - `downloads/`: 9 ZIP archives (including 11kV, 33kV, combined HT, LT, DTC, HT-LT, all images, all Excels, complete package)
     """
     if export_policy not in {"draft_include_proposed", "approved_only"}:
         export_policy = "draft_include_proposed"
 
     schema = load_unified_excel_schema(schema_path)
-    expected_headers = [str(c["header"]) for c in schema["columns"]]
+    expected_headers_by_cat: dict[str, list[str]] = {
+        cat: [str(c["header"]) for c in get_category_columns(schema, cat)]
+        for cat in VALID_WORKBOOK_CATEGORIES
+    }
     blank_locked = set(schema.get("blank_locked_columns") or [])
+    vlm_owned = set(schema.get("vlm_owned_columns") or VLM_OWNED_COLUMNS)
 
     final_root = out_dir / "final_exports"
     final_root.mkdir(parents=True, exist_ok=True)
@@ -150,6 +157,8 @@ def generate_final_export_package(
     excluded_assets: list[dict[str, Any]] = []
     missing_image_assets: list[str] = []
     provenance_entries: list[dict[str, Any]] = []
+    manual_rule_conflicts: list[dict[str, Any]] = []
+    manual_overridden_locked_keys: set[tuple[str, str]] = set()
     used_filenames: set[str] = set()
     filename_collisions: list[dict[str, str]] = []
     exported_files_by_class: dict[str, list[tuple[Path, str]]] = {
@@ -266,13 +275,25 @@ def generate_final_export_package(
         else:
             missing_image_assets.append(asset_code)
 
-        mapped_vals, field_prov = map_asset_to_unified_row(
+        mapped_vals, field_prov, row_conflicts = map_asset_with_provenance(
             row,
             workbook_category=target_cat,
             exported_image_filename=exported_filename,
             schema=schema,
         )
         routed_excel_rows[target_cat].append(mapped_vals)
+        row_idx_in_cat = len(routed_excel_rows[target_cat]) + 1
+        for cf in row_conflicts:
+            manual_rule_conflicts.append(
+                {
+                    "asset_code": asset_code,
+                    "internal_asset_id": internal_id,
+                    "workbook_category": target_cat,
+                    **cf,
+                }
+            )
+            if cf.get("field") in blank_locked:
+                manual_overridden_locked_keys.add((f"{target_cat}:row{row_idx_in_cat}", str(cf.get("field"))))
         included_rows.append(
             {
                 **row,
@@ -289,10 +310,11 @@ def generate_final_export_package(
                 "effective_class": eff_cls,
                 "exported_image_filename": exported_filename,
                 "provenance_by_column": field_prov,
+                "manual_rule_conflicts": row_conflicts,
             }
         )
 
-    # Write 4 unified 115-column category workbooks
+    # Write 4 category-specific Sheet1 workbooks (HT/DTC/HTLT: 81 cols; LT: 107 cols)
     excel_paths: dict[str, Path] = {}
     for cat in VALID_WORKBOOK_CATEGORIES:
         fname, sname = CATEGORY_WORKBOOK_META[cat]
@@ -300,6 +322,7 @@ def generate_final_export_package(
             excel_dir / fname,
             mapped_rows=routed_excel_rows[cat],
             sheet_name=sname,
+            workbook_category=cat,
             schema=schema,
         )
         excel_paths[cat] = p
@@ -375,13 +398,40 @@ def generate_final_export_package(
         proc_dst.write_text(json.dumps(processing_summary, indent=2), encoding="utf-8")
 
     prov_jsonl = reports_dir / "mapping_provenance.jsonl"
+    provenance_summary_counts: dict[str, int] = {}
     with prov_jsonl.open("w", encoding="utf-8") as pfh:
         for entry in provenance_entries:
             pfh.write(json.dumps(entry, ensure_ascii=False) + "\n")
+            for p_src in (entry.get("provenance_by_column") or {}).values():
+                provenance_summary_counts[p_src] = provenance_summary_counts.get(p_src, 0) + 1
+
+    cov_summary = compute_category_column_coverage_report(
+        schema, sample_mapped_rows_by_category=routed_excel_rows
+    )
+    prov_summary_path = reports_dir / "schema_mapping_provenance_report.json"
+    prov_summary_path.write_text(
+        json.dumps(
+            {
+                "survey_run_id": survey_run_id,
+                "schema_version": schema.get("version"),
+                "schema_status": schema.get("schema_status"),
+                "schema_column_counts_by_category": {c: len(h) for c, h in expected_headers_by_cat.items()},
+                "total_assets_mapped": len(provenance_entries),
+                "provenance_cell_counts": provenance_summary_counts,
+                "manual_rule_conflicts_count": len(manual_rule_conflicts),
+                "manual_rule_conflicts": manual_rule_conflicts,
+                "column_coverage_summary": cov_summary,
+            },
+            indent=2,
+            ensure_ascii=False,
+        ),
+        encoding="utf-8",
+    )
 
     # Programmatic Reconciliation & Validation across written workbooks & exported images
     header_mismatches: list[str] = []
     blank_violations: list[str] = []
+    vlm_placeholder_violations: list[str] = []
     missing_image_refs: list[dict[str, str]] = []
     embedded_img_workbooks: list[str] = []
     merged_cell_workbooks: list[str] = []
@@ -391,7 +441,7 @@ def generate_final_export_package(
         wb = openpyxl.load_workbook(xp, data_only=True)
         ws = wb.active
         actual_headers = [ws.cell(row=1, column=c).value for c in range(1, ws.max_column + 1)]
-        if actual_headers != expected_headers:
+        if actual_headers != expected_headers_by_cat[cat]:
             header_mismatches.append(cat)
         if getattr(ws, "_images", []):
             embedded_img_workbooks.append(cat)
@@ -404,7 +454,14 @@ def generate_final_export_package(
             for bl in blank_locked:
                 c_i = hdr_to_col.get(bl)
                 if c_i and ws.cell(row=r_idx, column=c_i).value is not None:
-                    blank_violations.append(f"{cat}:row{r_idx}:{bl}")
+                    if (f"{cat}:row{r_idx}", bl) not in manual_overridden_locked_keys:
+                        blank_violations.append(f"{cat}:row{r_idx}:{bl}")
+            for vc in vlm_owned:
+                c_i = hdr_to_col.get(vc)
+                if c_i:
+                    v_val = ws.cell(row=r_idx, column=c_i).value
+                    if isinstance(v_val, str) and v_val.strip().lower() in {"vlm", "n/a", "na", "unknown", "pending", "tbd"}:
+                        vlm_placeholder_violations.append(f"{cat}:row{r_idx}:{vc}={v_val!r}")
             img_ci = hdr_to_col.get("drone_image_reference")
             img_ref = ws.cell(row=r_idx, column=img_ci).value if img_ci else None
             if img_ref:
@@ -414,7 +471,7 @@ def generate_final_export_package(
 
     dup_asset_refs = len(included_asset_ids) - len(set(included_asset_ids))
     included_unreviewed = sum(1 for r in included_rows if r.get("review_required"))
-    if len(header_mismatches) + len(blank_violations) + len(missing_image_refs) + dup_asset_refs > 0:
+    if len(header_mismatches) + len(blank_violations) + len(vlm_placeholder_violations) + len(missing_image_refs) + dup_asset_refs > 0:
         val_status = "validation_errors_detected"
     elif export_policy == "draft_include_proposed" and (included_unreviewed > 0 or len(excluded_assets) > 0):
         val_status = "draft_contains_unreviewed_or_excluded_assets"
@@ -431,15 +488,18 @@ def generate_final_export_package(
         "export_status": val_status,
         "schema_version": schema.get("version"),
         "schema_status": schema.get("schema_status"),
-        "schema_column_count": len(expected_headers),
+        "schema_column_counts_by_category": {c: len(h) for c, h in expected_headers_by_cat.items()},
+        "schema_common_column_count": len(schema.get("common_columns") or expected_headers_by_cat["HT"]),
+        "schema_lt_column_count": len(expected_headers_by_cat["LT"]),
         "coordinate_mapping": schema.get("coordinate_mapping") or {},
-        "column_coverage_summary": compute_category_column_coverage_report(
-            schema, sample_mapped_rows_by_category=routed_excel_rows
-        ),
+        "column_coverage_summary": cov_summary,
+        "provenance_cell_counts": provenance_summary_counts,
+        "manual_rule_conflicts_count": len(manual_rule_conflicts),
+        "manual_rule_conflicts": manual_rule_conflicts,
         "pole_type_unavailable_assets_count": sum(
             1
             for pe in provenance_entries
-            if pe.get("provenance_by_column", {}).get("pole_type") == "unavailable_blank"
+            if pe.get("provenance_by_column", {}).get("pole_type") in {"unavailable_blank", "missing_information"}
         ),
         "pole_type_unavailable_reasons": sorted(
             {
@@ -451,7 +511,7 @@ def generate_final_export_package(
         "input_folder_metadata_missing_count": sum(
             1
             for pe in provenance_entries
-            if pe.get("provenance_by_column", {}).get("landmark") == "unavailable_blank"
+            if pe.get("provenance_by_column", {}).get("landmark") in {"unavailable_blank", "missing_information"}
         ),
         "reference_files_inspected": schema.get("reference_files_inspected") or [],
         "missing_reference_files": schema.get("missing_reference_files") or [],
@@ -470,6 +530,7 @@ def generate_final_export_package(
         "duplicate_asset_references": dup_asset_refs,
         "header_mismatches": header_mismatches,
         "blank_locked_violations": blank_violations,
+        "vlm_placeholder_violations": vlm_placeholder_violations,
         "embedded_image_workbooks": embedded_img_workbooks,
         "merged_cell_workbooks": merged_cell_workbooks,
         "validation_passed": val_status != "validation_errors_detected",
@@ -532,6 +593,7 @@ def generate_final_export_package(
             "technical_xlsx": str(tech_p),
             "processing_report": str(proc_dst),
             "mapping_provenance": str(prov_jsonl),
+            "schema_mapping_provenance_report": str(prov_summary_path),
             "review_csv": str(review_csv_path),
             "unresolved_summary": str(unresolved_path),
         },

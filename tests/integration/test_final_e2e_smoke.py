@@ -197,7 +197,7 @@ def test_final_end_to_end_synthetic_smoke(tmp_path: Path, monkeypatch):
 
         prev_ht = client.get(f"/api/v1/surveys/{survey_id}/final-exports/preview/HT")
         assert prev_ht.status_code == 200
-        assert prev_ht.json()["column_count"] == 115
+        assert prev_ht.json()["column_count"] == 81
 
         # 4. Submit manual HT-LT Composite + PSC Material + Coordinate correction
         assets_r = client.get(f"/api/v1/surveys/{survey_id}/assets")
@@ -245,17 +245,19 @@ def test_final_end_to_end_synthetic_smoke(tmp_path: Path, monkeypatch):
         wb = openpyxl.load_workbook(dl_xl_path, data_only=True)
         ws = wb.active
         hdrs = [ws.cell(row=1, column=c).value for c in range(1, ws.max_column + 1)]
-        assert len(hdrs) == 115
+        assert len(hdrs) == 81
         row_dict = {hdrs[i]: ws.cell(row=2, column=i + 1).value for i in range(len(hdrs))}
         assert row_dict["substation_code"] == "SMK01"
         assert row_dict["pole_category"] == "HTLT"
-        assert row_dict["pole_height"] is None
-        assert row_dict["clearance_from_ground"] is None
+        assert row_dict["pole_height"] == 11
+        assert row_dict["clearance_from_ground"] == 11
         assert row_dict["shared_double_supply"] == "Yes"
+        assert row_dict["jumper_type"] == "Aluminium"
         assert row_dict["guarding"] is None
         assert row_dict["pole_type"] == "PSC"
         assert row_dict["pole_number_id"] is None
-        assert row_dict["id"] is None
+        assert row_dict["location_code_x"] == "19.83755555"
+        assert row_dict["location_code_y"] == "75.86955555"
         assert row_dict["drone_image_reference"].endswith(".jpg")
         wb.close()
 

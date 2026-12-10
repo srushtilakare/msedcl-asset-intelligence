@@ -720,6 +720,10 @@ export interface FinalExportsSummary {
     schema_version?: string;
     schema_status?: string;
     schema_column_count?: number;
+    schema_common_column_count?: number;
+    schema_lt_column_count?: number;
+    schema_column_counts_by_category?: Record<string, number>;
+    manual_rule_conflicts_count?: number;
     reference_files_inspected?: string[];
     missing_reference_files?: string[];
     total_physical_asset_candidates?: number;

@@ -289,7 +289,7 @@ def test_manual_review_export_safeguards_hard_negatives_and_srt_longtitude(tmp_p
         assert vr["included_assets_count"] == 1
         assert vr["excluded_assets_count"] == 3
         wb = openpyxl.load_workbook(pkg["excel_paths"]["HT"])
-        assert wb.active.max_row == 2 and wb.active.max_column == 115
+        assert wb.active.max_row == 2 and wb.active.max_column == 81
         wb.close()
 
         # Verify visual audit leaves manual GT fields strictly blank

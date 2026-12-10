@@ -128,15 +128,24 @@ export function ExportsAndExcelPanel({ surveyId }: { surveyId: string }) {
   const previewKeys = [
     "substation_code",
     "feeder_code",
+    "landmark",
     "pole_category",
     "voltage_level",
     "pole_type",
     "pole_height",
+    "clearance_from_ground",
+    "location_code_x",
+    "location_code_y",
     "latitude",
     "longitude",
     "drone_image_reference",
     "pole_number_id",
   ];
+
+  const expectedColsForCategory = (cat: string): number => {
+    if (cat === "LT") return vr?.schema_column_counts_by_category?.LT ?? 107;
+    return vr?.schema_column_counts_by_category?.[cat] ?? 81;
+  };
 
   return (
     <div className="space-y-4">
@@ -157,7 +166,7 @@ export function ExportsAndExcelPanel({ surveyId }: { surveyId: string }) {
           <div>
             <div className="flex flex-wrap items-center gap-2">
               <CardTitle className="text-base">
-                Final MSEDCL Deliverables (4 Unified Workbooks, Image Folders & ZIPs)
+                Final MSEDCL Deliverables (4 Category Workbooks, Image Folders &amp; ZIPs)
               </CardTitle>
               <StatusBadge
                 status={
@@ -173,8 +182,8 @@ export function ExportsAndExcelPanel({ surveyId }: { surveyId: string }) {
             </div>
             <CardDescription className="text-xs">
               {vr
-                ? `Export v${vr.export_version ?? 1} · Schema: ${vr.schema_column_count ?? 115} unified columns (${vr.export_policy === "approved_only" ? "Approved Final Policy" : "Draft — Includes Unreviewed Proposed"}) · Included: ${vr.included_assets_count ?? 0}/${vr.total_physical_asset_candidates ?? 0} assets · Pending review: ${vr.assets_pending_review_total ?? 0}`
-                : "Generate final category-wise Excel workbooks, class-wise full-pole image ZIPs, and complete deliverable bundles."}
+                ? `Export v${vr.export_version ?? 1} · Schema v${vr.schema_version ?? "4.0"} (HT/DTC/Composite: ${expectedColsForCategory("HT")} cols · LT: ${expectedColsForCategory("LT")} cols) · ${vr.export_policy === "approved_only" ? "Approved Final Policy" : "Draft — Includes Unreviewed Proposed"} · Included: ${vr.included_assets_count ?? 0}/${vr.total_physical_asset_candidates ?? 0} assets · Pending review: ${vr.assets_pending_review_total ?? 0}`
+                : "Generate final category-wise Excel workbooks (HT/DTC/Composite: 81 cols; LT: 107 cols), class-wise full-pole image ZIPs, and complete deliverable bundles."}
             </CardDescription>
           </div>
           <div className="flex flex-wrap items-center gap-2">
@@ -216,10 +225,14 @@ export function ExportsAndExcelPanel({ surveyId }: { surveyId: string }) {
                   {vr.duplicate_asset_references ?? 0} · Missing image refs:{" "}
                   {vr.missing_image_refs_count ?? 0} · Excluded assets: {vr.excluded_assets_count ?? 0}
                 </div>
-                {vr.missing_reference_files && vr.missing_reference_files.length > 0 && (
+                {vr.schema_version && (
                   <div className="text-[11px] opacity-90">
-                    Schema note: Verified against <code>data info.xlsx</code> (115 columns); provisional where{" "}
-                    {vr.missing_reference_files.join(", ")} were absent on disk.
+                    Sheet1 schema v{vr.schema_version}: HT ({expectedColsForCategory("HT")} cols), LT (
+                    {expectedColsForCategory("LT")} cols), DTC ({expectedColsForCategory("DTC")} cols), Composite (
+                    {expectedColsForCategory("HTLT")} cols)
+                    {(vr.manual_rule_conflicts_count ?? 0) > 0
+                      ? ` · Manual rule conflicts reported: ${vr.manual_rule_conflicts_count}`
+                      : ""}
                   </div>
                 )}
               </div>
@@ -229,7 +242,7 @@ export function ExportsAndExcelPanel({ surveyId }: { surveyId: string }) {
           {/* 4 Category Excel Workbooks */}
           <div className="space-y-1.5">
             <div className="text-xs font-semibold text-muted-foreground uppercase">
-              Category-Wise Business Excel Workbooks (Unified 115-Column Schema)
+              Category-Wise Business Excel Workbooks (HT/DTC/Composite: 81 Cols · LT: 107 Cols)
             </div>
             <div className="grid gap-2 sm:grid-cols-2 lg:grid-cols-4">
               {excelItems.map((it) => (
@@ -378,7 +391,7 @@ export function ExportsAndExcelPanel({ surveyId }: { surveyId: string }) {
                 </div>
               ) : (
                 <p className="py-2 text-xs text-muted-foreground">
-                  {activeCatTab} workbook contains 0 data rows (valid header-only {catPreview?.column_count ?? 115}-column template generated).
+                  {activeCatTab} workbook contains 0 data rows (valid header-only {catPreview?.column_count ?? expectedColsForCategory(activeCatTab)}-column template generated).
                 </p>
               )}
             </div>

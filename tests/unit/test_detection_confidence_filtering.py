@@ -435,7 +435,7 @@ def test_schema_validation_persistence_export_and_geolocation_preservation(tmp_p
     )
     assert exp_out["validation_report"]["included_assets_count"] == 1
     assert exp_out["validation_report"]["excluded_assets_count"] == 1
-    assert exp_out["validation_report"]["schema_column_count"] == 115
+    assert exp_out["validation_report"]["schema_column_counts_by_category"] == {"HT": 81, "LT": 107, "DTC": 81, "HTLT": 81}
 
     # Cached replay experiment without running detector inference
     manifest = {"sessions": [{"session_id": "session_001", "clips": []}]}

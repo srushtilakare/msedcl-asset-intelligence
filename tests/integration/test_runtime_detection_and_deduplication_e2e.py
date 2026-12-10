@@ -300,7 +300,7 @@ def test_runtime_defaults_orchestrator_dedup_and_export_e2e(tmp_path: Path, monk
             with zipfile.ZipFile(draft_pkg["zip_paths"]["images_11kv_pole"], "r") as zf:
                 assert len(zf.namelist()) == 4
             wb = openpyxl.load_workbook(draft_pkg["excel_paths"]["HT"])
-            assert wb.active.max_row == 5 and wb.active.max_column == 115
+            assert wb.active.max_row == 5 and wb.active.max_column == 81
             wb.close()
 
             # Approve 3 assets, reject 1 asset, verify approved_only excludes the rejected/unreviewed one cleanly

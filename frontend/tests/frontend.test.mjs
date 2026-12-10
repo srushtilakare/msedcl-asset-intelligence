@@ -590,3 +590,11 @@ test("DJI Multi-View image workflow UI, grouping preview, and 4-view asset dossi
   assert.ok(assetSrc.includes("Internal Detection Crop"));
   assert.ok(assetSrc.includes("reviewed_top_view_image_path"));
 });
+
+test("Exports panel displays category-specific Sheet1 schema counts (81 / 107) without 115-column references", () => {
+  const expSrc = fs.readFileSync(path.join(FRONTEND_ROOT, "components/exports/ExportsAndExcelPanel.tsx"), "utf8");
+  assert.ok(!expSrc.includes("115"), "ExportsAndExcelPanel.tsx must not hardcode stale 115 column count");
+  assert.ok(expSrc.includes("107"));
+  assert.ok(expSrc.includes("81"));
+  assert.ok(expSrc.includes("schema_column_counts_by_category"));
+});

@@ -703,11 +703,12 @@ def test_offline_recompute_script_dry_run_and_apply_preserves_verified_and_class
             exported_image_filename="POLE-0001_full.jpg",
             schema=schema,
         )
-        assert len(u_row) == 115
-        assert u_row["dgps_coordinates"] == "19.85639500, 75.84687900"
+        assert len(u_row) == 81
+        assert u_row["location_code_x"] == "19.85639500"
+        assert u_row["location_code_y"] == "75.84687900"
         assert u_row["latitude"] == 19.856395
         assert u_row["longitude"] == 75.846879
-        assert u_prov["dgps_coordinates"] == "srt_derived_coordinate_pair_not_survey_dgps"
+        assert u_prov["location_code_x"] == "geolocation"
         assert rows[0]["pole_image"] == str(full_p)
 
         kml_p = export_kml(rows, tmp_path / "assets.kml")
