@@ -33,6 +33,7 @@ from backend.app.engines.classification.pole_classifier import (
     AssetClassificationResult,
     classify_physical_pole,
 )
+from backend.app.engines.classification.track_cache import TrackPredictionCache
 from backend.app.engines.enhancement.enhancement_config import resolve_enhancement_config
 from backend.app.engines.enhancement.enhancement_evaluator import (
     build_image_enhancement_report,
@@ -477,6 +478,24 @@ def _resolve_effective_config(
             if cfg.get("enable_optional_attributes") is not None
             else settings.enable_optional_attributes
         ),
+        "live_track_classification_enabled": bool(
+            cfg.get("live_track_classification_enabled")
+            if cfg.get("live_track_classification_enabled") is not None
+            else settings.live_track_classification_enabled
+        ),
+        "live_max_classifications_per_frame": int(
+            cfg.get("live_max_classifications_per_frame")
+            if cfg.get("live_max_classifications_per_frame") is not None
+            else settings.live_max_classifications_per_frame
+        ),
+        "live_max_classifications_per_track": int(
+            cfg.get("live_max_classifications_per_track")
+            if cfg.get("live_max_classifications_per_track") is not None
+            else settings.live_max_classifications_per_track
+        ),
+        "live_reclassify_quality_delta": float(settings.live_reclassify_quality_delta),
+        "live_reclassify_min_frame_gap": int(settings.live_reclassify_min_frame_gap),
+        "live_min_crop_quality": float(settings.live_min_crop_quality),
         "crop_padding": float(cfg["crop_padding"]) if cfg.get("crop_padding") is not None else 0.05,
         "max_duration_seconds": (
             float(cfg["max_duration_seconds"]) if cfg.get("max_duration_seconds") is not None else None
@@ -487,6 +506,46 @@ def _resolve_effective_config(
             if cfg.get("live_preview_interval_ms") is not None
             else 500
         ),
+    }
+
+
+def _build_model_statuses(
+    avail: dict[str, Any] | None,
+    *,
+    run_mode: str = "full",
+    enable_optional_attributes: bool = True,
+) -> dict[str, Any]:
+    """Summarize actual readiness and verification state of all three vision models."""
+    models = (avail or {}).get("models") or {}
+    det = models.get("pole_detector") or {}
+    cls = models.get("pole_classifier") or {}
+    mat = models.get("pole_material") or {}
+    cls_enabled = run_mode != "detect_only"
+    mat_enabled = cls_enabled and bool(enable_optional_attributes)
+    return {
+        "pole_detector": {
+            "status": det.get("status", "missing"),
+            "readiness_state": det.get("readiness_state", "Missing"),
+            "architecture": det.get("architecture"),
+            "model_version": det.get("model_version"),
+            "device": det.get("device"),
+        },
+        "pole_classifier": {
+            "status": cls.get("status", "missing") if cls_enabled else "disabled",
+            "readiness_state": cls.get("readiness_state", "Missing") if cls_enabled else "Disabled (detect_only)",
+            "architecture": cls.get("architecture"),
+            "model_version": cls.get("model_version"),
+            "classes": cls.get("classes") or [],
+            "mapping_verified": bool(cls.get("mapping_verified", True)),
+        },
+        "pole_material": {
+            "status": mat.get("status", "missing") if mat_enabled else "disabled",
+            "readiness_state": mat.get("readiness_state", "Missing") if mat_enabled else "Disabled",
+            "architecture": mat.get("architecture"),
+            "model_version": mat.get("model_version"),
+            "classes": mat.get("classes") or [],
+            "mapping_verified": bool(mat.get("mapping_verified", False)),
+        },
     }
 
 
@@ -1337,6 +1396,7 @@ class PipelineOrchestrator:
 
         if stage_name == "detection_and_tracking":
             profiler: PipelineProfiler = state["profiler"]
+            run_mode = state.get("mode", "full")
             with profiler.measure("database_operations_s"):
                 repo.clear_run_inference_results(self.db, run.id)
             eff_cfg = state["effective_config"]
@@ -1413,6 +1473,67 @@ class PipelineOrchestrator:
                 detection_image_size=eff_cfg.get("detection_image_size"),
             )
             detector_adapter = registry.get_detector()
+            avail_snapshot = state.get("model_availability") or registry.check_availability()
+            state["model_availability"] = avail_snapshot
+            model_statuses = _build_model_statuses(
+                avail_snapshot,
+                run_mode=run_mode,
+                enable_optional_attributes=bool(eff_cfg.get("enable_optional_attributes", True)),
+            )
+            state["model_statuses"] = model_statuses
+
+            live_classifier = None
+            live_material_adapter = None
+            if run_mode != "detect_only" and eff_cfg.get("live_track_classification_enabled", True):
+                try:
+                    live_classifier = registry.get_classifier()
+                except Exception as cls_init_exc:
+                    logger.warning("Live electrical classifier unavailable: %s", cls_init_exc)
+                    quality_issues.append({
+                        "category": "live_classification",
+                        "severity": "warning",
+                        "source": "pole_classifier",
+                        "message": f"Live electrical classification disabled due to init error: {cls_init_exc}",
+                    })
+                if eff_cfg.get("enable_optional_attributes", True):
+                    try:
+                        attr_adapters = registry.get_optional_attribute_adapters()
+                        for _adp in attr_adapters:
+                            if getattr(getattr(_adp, "spec", None), "name", "") == "pole_material":
+                                live_material_adapter = _adp
+                                break
+                    except Exception as mat_init_exc:
+                        logger.warning("Live material classifier unavailable: %s", mat_init_exc)
+                        quality_issues.append({
+                            "category": "live_classification",
+                            "severity": "warning",
+                            "source": "pole_material",
+                            "message": f"Live material classification disabled due to init error: {mat_init_exc}",
+                        })
+
+            track_cache = TrackPredictionCache(
+                survey_run_id=run.id,
+                job_id=job.id,
+                max_classifications_per_frame=int(eff_cfg.get("live_max_classifications_per_frame") or 4),
+                max_classifications_per_track=int(eff_cfg.get("live_max_classifications_per_track") or 2),
+                reclassify_quality_delta=float(eff_cfg.get("live_reclassify_quality_delta") or 0.15),
+                reclassify_min_frame_gap=int(eff_cfg.get("live_reclassify_min_frame_gap") or 3),
+                min_live_quality=float(eff_cfg.get("live_min_crop_quality") or 0.25),
+                acceptance_threshold=float(eff_cfg["detection_confidence_threshold"]),
+                strong_threshold=float(eff_cfg.get("detection_strong_confidence_threshold") or 0.70),
+                min_electrical_confidence=float(eff_cfg.get("classification_confidence_threshold") or 0.60),
+                crop_padding=float(eff_cfg.get("crop_padding") or 0.05),
+                enable_live_classification=(
+                    run_mode != "detect_only" and bool(eff_cfg.get("live_track_classification_enabled", True))
+                ),
+            )
+            live_inference_store.update_summary(
+                run.id,
+                is_finalized=False,
+                model_statuses=model_statuses,
+                classification_metrics=track_cache.get_stats(),
+                reports_dir=reports_dir,
+            )
             active_rt = getattr(detector_adapter, "active_runtime", None) or eff_cfg.get("detection_runtime") or "pytorch"
             eff_cfg["resolved_detection_runtime"] = active_rt
             det_arch = (detector_adapter.spec.architecture or "").lower()
@@ -1573,9 +1694,15 @@ class PipelineOrchestrator:
                     preserves_source_duration=timing_cfg["preserves_source_duration"],
                     sampling_mode=sampling_mode,
                     sampling_label=sampling_lbl,
-                    model_label=f"RT-DETR-X ({active_rt} @ {eff_imgsz}px)",
+                    model_label=(
+                        f"RT-DETR ({active_rt} @ {eff_imgsz}px)"
+                        + (" + ConvNeXt-Tiny" if live_classifier is not None else "")
+                        + (" + ConvNeXtV2-L" if live_material_adapter is not None else "")
+                    ),
                     resolution_preset=res_preset,
                     segment_size_frames=int(eff_cfg.get("annotated_video_segment_frames") or 10),
+                    is_finalized=False,
+                    model_statuses=model_statuses,
                 )
 
             all_tracks: dict[str, list[Any]] = {}
@@ -1747,12 +1874,32 @@ class PipelineOrchestrator:
                                         frame_timestamp_ms=frame.global_pts_ms,
                                     )
 
-                                frame_recs: list[dict[str, Any]] = []
+                                raw_frame_recs: list[dict[str, Any]] = []
                                 for tid, d in assigned:
                                     rec = d.to_dict()
                                     rec["track_id"] = tid
+                                    raw_frame_recs.append(rec)
+
+                                track_states = {
+                                    tr.track_id: {
+                                        "hits": tr.hits,
+                                        "is_confirmed": (tr.lifecycle_state == "confirmed"),
+                                    }
+                                    for tr in tracker._active_tracks
+                                }
+                                with profiler.measure("live_track_classification_s"):
+                                    frame_recs = track_cache.process_frame_tracks(
+                                        session_id=sid,
+                                        frame_bgr=orig_bgr,
+                                        global_frame_index=frame.global_frame_index,
+                                        source_frame_index=frame.source_frame_index,
+                                        frame_detections=raw_frame_recs,
+                                        track_states=track_states,
+                                        classifier_adapter=live_classifier,
+                                        material_adapter=live_material_adapter,
+                                    )
+                                for rec in frame_recs:
                                     det_out.write(json.dumps(rec) + "\n")
-                                    frame_recs.append(rec)
                                     all_detection_dicts.append(rec)
 
                                 sampled_entry = {
@@ -1822,6 +1969,9 @@ class PipelineOrchestrator:
                                         eta_seconds=eta_s,
                                         annotated_segments_count=seg_cnt,
                                         partial_video_available=(seg_cnt > 0),
+                                        is_finalized=False,
+                                        model_statuses=model_statuses,
+                                        classification_metrics=track_cache.get_stats(),
                                     )
                                 profiler.sample_memory()
 
@@ -2397,12 +2547,45 @@ class PipelineOrchestrator:
                                         telemetry=tele,
                                         frame_timestamp_ms=s_entry.get("timestamp_ms"),
                                     )
-                                frame_recs: list[dict[str, Any]] = []
+                                raw_frame_recs: list[dict[str, Any]] = []
                                 for tid, d in assigned:
                                     rec = d.to_dict()
                                     rec["track_id"] = tid
+                                    raw_frame_recs.append(rec)
+                                track_states = {
+                                    tr.track_id: {
+                                        "hits": tr.hits,
+                                        "is_confirmed": (tr.lifecycle_state == "confirmed"),
+                                    }
+                                    for tr in tracker._active_tracks
+                                }
+                                ev_img_path = ev_dir / f"frame_{gidx:07d}.jpg"
+                                ev_bgr = None
+                                if raw_frame_recs and (live_classifier is not None or live_material_adapter is not None) and ev_img_path.is_file():
+                                    import cv2 as _cv2
+
+                                    ev_bgr = _cv2.imread(str(ev_img_path))
+                                with profiler.measure("live_track_classification_s"):
+                                    if ev_bgr is not None and ev_bgr.size > 0:
+                                        frame_recs = track_cache.process_frame_tracks(
+                                            session_id=sid,
+                                            frame_bgr=ev_bgr,
+                                            global_frame_index=gidx,
+                                            source_frame_index=int(s_entry.get("source_frame_index", gidx)),
+                                            frame_detections=raw_frame_recs,
+                                            track_states=track_states,
+                                            classifier_adapter=live_classifier,
+                                            material_adapter=live_material_adapter,
+                                        )
+                                    else:
+                                        frame_recs = track_cache.enrich_detection_dicts(
+                                            sid,
+                                            raw_frame_recs,
+                                            elec_available=(live_classifier is not None),
+                                            mat_available=(live_material_adapter is not None),
+                                        )
+                                for rec in frame_recs:
                                     det_out.write(json.dumps(rec) + "\n")
-                                    frame_recs.append(rec)
                                     all_detection_dicts.append(rec)
                                 s_entry["detections_count"] = len(frame_recs)
                                 all_sampled_frames.append(s_entry)
@@ -2445,12 +2628,24 @@ class PipelineOrchestrator:
                     video_writer.cancel_and_preserve()
                 raise
 
-            # Immediately finalize complete annotated inference video right after detection_and_tracking!
+            tc_stats = track_cache.get_stats()
+            state["track_classification_metrics"] = tc_stats
+            det_invocations = standard_inference_calls + sec_agg["high_res_inference_calls"] + sec_agg["tiled_inference_calls"]
+            state["detection_invocations"] = det_invocations
+            live_perf_metrics = {
+                "detection_invocations": det_invocations,
+                **tc_stats,
+            }
+
+            # Immediately finalize preliminary live annotated inference video right after detection_and_tracking!
             ann_meta: dict[str, Any] | None = None
             if video_writer is not None and video_writer.total_frames_written > 0:
                 try:
                     with profiler.measure("annotated_video_generation_s"):
-                        ann_meta = video_writer.finalize()
+                        ann_meta = video_writer.finalize(
+                            performance_metrics=live_perf_metrics,
+                            model_statuses=model_statuses,
+                        )
                     with profiler.measure("database_operations_s"):
                         repo.save_export_artifact(
                             self.db,
@@ -2467,6 +2662,9 @@ class PipelineOrchestrator:
                         annotated_video_available=True,
                         annotated_segments_count=ann_meta.get("segments_count"),
                         partial_video_available=True,
+                        is_finalized=False,
+                        model_statuses=model_statuses,
+                        classification_metrics=tc_stats,
                         reports_dir=reports_dir,
                     )
                 except Exception as vid_exc:
@@ -2485,6 +2683,9 @@ class PipelineOrchestrator:
                             sampling_mode=str(eff_cfg.get("sampling_mode") or sampling_mode),
                             target_sampling_fps=eff_cfg.get("target_sampling_fps"),
                             sample_interval=int(eff_cfg.get("sample_interval") or eff_interval),
+                            is_finalized=False,
+                            model_statuses=model_statuses,
+                            performance_metrics=live_perf_metrics,
                         )
                     with profiler.measure("database_operations_s"):
                         repo.save_export_artifact(
@@ -2502,12 +2703,19 @@ class PipelineOrchestrator:
                         annotated_video_available=True,
                         annotated_segments_count=ann_meta.get("segments_count"),
                         partial_video_available=True,
+                        is_finalized=False,
+                        model_statuses=model_statuses,
+                        classification_metrics=tc_stats,
                         reports_dir=reports_dir,
                     )
                 except Exception as vid_exc:
                     logger.warning("Post-recovery annotated video reconstruction failed: %s", vid_exc)
 
             registry.mark_inference_verified("pole_detector")
+            if live_classifier is not None and tc_stats.get("electrical_invocations", 0) > 0:
+                registry.mark_inference_verified("pole_classifier")
+            if live_material_adapter is not None and tc_stats.get("material_invocations", 0) > 0:
+                registry.mark_inference_verified("pole_material")
             det_elapsed = max(1e-3, time.monotonic() - t_det_start)
             measured_fps = round(total_frames_processed / det_elapsed, 3)
 
@@ -2677,6 +2885,8 @@ class PipelineOrchestrator:
                     "annotated_video_encoding_s": round(
                         profiler.get_total_seconds("annotated_video_generation_s"), 3
                     ),
+                    "live_track_classification_metrics": tc_stats,
+                    "detection_invocations": det_invocations,
                 },
                 list(dict.fromkeys(det_stage_warnings)),
             )
@@ -3321,6 +3531,8 @@ class PipelineOrchestrator:
 
             if classifier is not None and persisted_bundles:
                 registry.mark_inference_verified("pole_classifier")
+            if opt_adapters and persisted_bundles:
+                registry.mark_inference_verified("pole_material")
             live_inference_store.update_summary(
                 run.id,
                 stage="geolocation_and_classification",
@@ -3500,10 +3712,74 @@ class PipelineOrchestrator:
 
             # Enrich finalized annotated video with persisted asset IDs & classifications if available in full mode
             ann_path = run_output_dir / "annotated_inference.mp4"
-            if run_mode == "full" and state.get("asset_bundles") and ann_path.is_file():
+            model_statuses = state.get("model_statuses") or _build_model_statuses(
+                state.get("model_availability"),
+                run_mode=run_mode,
+                enable_optional_attributes=bool(state.get("effective_config", {}).get("enable_optional_attributes", True)),
+            )
+            state["model_statuses"] = model_statuses
+            final_perf_metrics = {
+                "detection_invocations": int(state.get("detection_invocations") or 0),
+                **(state.get("track_classification_metrics") or {}),
+                "final_classified_assets": len(state.get("asset_bundles") or []),
+            }
+            if (
+                run_mode == "full"
+                and state.get("asset_bundles")
+                and shutil.which(settings.ffmpeg_path) is not None
+                and (
+                    ann_path.is_file()
+                    or inspect_survey_reconstruction_readiness(
+                        run.id,
+                        processed_root=self.processed_root,
+                        outputs_root=self.outputs_root,
+                    ).get("can_reconstruct")
+                )
+            ):
                 track_to_asset: dict[int, dict[str, Any]] = {}
                 for b in state["asset_bundles"]:
                     pa = b["db_asset"]
+                    cls_res = b.get("cls")
+                    attrs = b.get("attrs") or []
+                    mat_attr = next(
+                        (a for a in attrs if getattr(a, "attribute_name", None) == "pole_material" or getattr(a, "model_name", None) == "pole_material"),
+                        None,
+                    )
+                    mat_val = mat_attr.predicted_value if mat_attr is not None else pa.pole_material
+                    mat_conf = mat_attr.confidence if mat_attr is not None else pa.material_confidence
+                    mat_verified = (
+                        bool(getattr(mat_attr, "mapping_verified", False))
+                        if mat_attr is not None
+                        else bool(model_statuses.get("pole_material", {}).get("mapping_verified", False))
+                    )
+                    if mat_attr is not None:
+                        raw_mat_av = str(getattr(mat_attr, "availability_status", "") or "")
+                        if mat_val and not mat_verified:
+                            mat_item_status = "unverified"
+                        elif raw_mat_av in {"available", "finalized"} and mat_val:
+                            mat_item_status = "finalized"
+                        elif raw_mat_av:
+                            mat_item_status = raw_mat_av
+                        else:
+                            mat_item_status = "unavailable"
+                    elif mat_val and not mat_verified:
+                        mat_item_status = "unverified"
+                    elif mat_val:
+                        mat_item_status = "finalized"
+                    elif mat_status != "available":
+                        mat_item_status = "unavailable"
+                    else:
+                        mat_item_status = "needs_review"
+                    cls_conf = (
+                        cls_res.classification_confidence
+                        if cls_res is not None
+                        else pa.classification_confidence
+                    )
+                    cls_item_status = (
+                        "needs_review"
+                        if pa.review_required
+                        else ("finalized" if pa.predicted_class else "unavailable")
+                    )
                     try:
                         tids = json.loads(pa.supporting_track_ids_json) if pa.supporting_track_ids_json else []
                     except Exception:
@@ -3512,7 +3788,13 @@ class PipelineOrchestrator:
                         track_to_asset[int(tid)] = {
                             "asset_code": pa.asset_code,
                             "predicted_class": pa.predicted_class,
-                            "pole_material": pa.pole_material,
+                            "classification_confidence": cls_conf,
+                            "classification_status": cls_item_status,
+                            "pole_material": mat_val,
+                            "material_confidence": mat_conf,
+                            "material_status": mat_item_status,
+                            "material_mapping_verified": mat_verified,
+                            "review_required": bool(pa.review_required),
                         }
                 if track_to_asset:
                     try:
@@ -3530,6 +3812,10 @@ class PipelineOrchestrator:
                                 sampling_mode=str(eff_cfg.get("sampling_mode") or "fixed_fps"),
                                 target_sampling_fps=eff_cfg.get("target_sampling_fps"),
                                 sample_interval=int(eff_cfg.get("sample_interval") or eff_interval),
+                                is_finalized=True,
+                                model_statuses=model_statuses,
+                                performance_metrics=final_perf_metrics,
+                                cancel_check=lambda: repo.is_job_cancel_requested(self.db, job.id),
                             )
                         state["annotated_video_meta"] = updated_meta
                         repo.save_export_artifact(
@@ -3565,6 +3851,13 @@ class PipelineOrchestrator:
                 stage="export_inventory",
                 progress_percent=100.0,
                 annotated_video_available=ann_path.is_file(),
+                is_finalized=(
+                    bool((state.get("annotated_video_meta") or {}).get("is_finalized"))
+                    if state.get("annotated_video_meta")
+                    else (run_mode == "full" and ann_path.is_file())
+                ),
+                model_statuses=model_statuses,
+                classification_metrics=state.get("track_classification_metrics"),
                 reports_dir=state.get("reports_dir"),
             )
             state["exports"] = {k: str(v) for k, v in exports.items()}
@@ -3758,6 +4051,8 @@ class PipelineOrchestrator:
             "detection_coverage_report": state.get("detection_coverage_report"),
             "error_message": error_message if error_message is not None else refreshed_job.error_message,
             "model_availability": state.get("model_availability"),
+            "model_statuses": state.get("model_statuses"),
+            "track_classification_metrics": state.get("track_classification_metrics"),
             "material_classification_status": state.get("material_classification_status"),
             "export_completeness": state.get("export_completeness"),
             "artifact_status": state.get("artifact_status") or {},

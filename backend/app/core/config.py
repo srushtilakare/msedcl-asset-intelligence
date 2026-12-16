@@ -110,6 +110,14 @@ class Settings(BaseSettings):
     annotated_video_mode: str = "sampled_inference"
     annotated_video_timing_mode: str = "source_duration"
 
+    # Bounded track-level live multi-model classification
+    live_track_classification_enabled: bool = True
+    live_max_classifications_per_frame: int = 4
+    live_max_classifications_per_track: int = 2
+    live_reclassify_quality_delta: float = 0.15
+    live_reclassify_min_frame_gap: int = 3
+    live_min_crop_quality: float = 0.25
+
     # Multi-object tracking & physical asset association
     tracker_type: str = "bytetrack"
     tracker_max_age_frames: int = 30

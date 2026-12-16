@@ -229,7 +229,12 @@ models:
         orch_mock = PipelineOrchestrator(
             db, model_registry=reg, processed_root=processed_dir, outputs_root=output_dir
         )
-        full_res = orch_mock.run(run.id, prepare_only=False, resume=True)
+        full_res = orch_mock.run(
+            run.id,
+            prepare_only=False,
+            resume=True,
+            job_config={"enable_optional_attributes": False},
+        )
         assert full_res["status"] == "completed"
 
         out_run_dir = output_dir / run.id
@@ -252,7 +257,11 @@ def test_api_end_to_end_background_job_review_and_exports(isolated_env):
         assert avail_resp.status_code == 200
         avail_json = avail_resp.json()
         assert avail_json["config_valid"] is True
-        assert avail_json["models"]["pole_material"]["readiness_state"] == "Missing"
+        mat_model = avail_json["models"]["pole_material"]
+        assert mat_model["readiness_state"] in {"Missing", "Ready (Unverified Mapping)", "Ready"}
+        if mat_model["weights_exists"]:
+            assert mat_model["status"] == "available"
+            assert mat_model["mapping_verified"] is False
 
         # Create Substation -> Feeder -> SurveyRun
         sub = client.post("/api/v1/substations", json={"name": "API Sub", "code": "S1"}).json()
@@ -330,7 +339,9 @@ def test_api_asset_review_and_path_traversal_guard(isolated_env):
         reg = ModelRegistry(device="cpu")
         reg.register_custom_adapter("pole_detector", _MockPipelineDetector(reg.config.models["pole_detector"]))
         reg.register_custom_adapter("pole_classifier", _MockPipelineClassifier(reg.config.models["pole_classifier"]))
-        PipelineOrchestrator(db, model_registry=reg, processed_root=processed_dir, outputs_root=output_dir).run(run.id)
+        PipelineOrchestrator(db, model_registry=reg, processed_root=processed_dir, outputs_root=output_dir).run(
+            run.id, job_config={"enable_optional_attributes": False}
+        )
         survey_id = run.id
 
     with TestClient(app) as client:

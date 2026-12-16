@@ -619,7 +619,11 @@ export function ProcessingMonitorPanel({
       )}
 
       {activeJob && !isImageWorkflow && (isRunning || activeJob.mode !== "prepare_only") && (
-        <LiveInferencePanel surveyId={surveyId} activeJobRunning={isRunning} />
+        <LiveInferencePanel
+          surveyId={surveyId}
+          activeJobRunning={isRunning}
+          onNavigateTab={onNavigateTab}
+        />
       )}
 
       {logsOpen && (

@@ -97,9 +97,14 @@ def test_real_checkpoints_inspection_and_loading():
     ]
 
     mat_info = avail["models"]["pole_material"]
-    assert mat_info["weights_exists"] is False
-    assert mat_info["status"] == "missing_weights"
-    assert mat_info["readiness_state"] == "Missing"
+    assert mat_info["architecture"] == "convnextv2_large"
+    if mat_info["weights_exists"]:
+        assert mat_info["status"] == "available"
+        assert mat_info["readiness_state"] == "Ready (Unverified Mapping)"
+        assert mat_info["mapping_verified"] is False
+    else:
+        assert mat_info["status"] == "missing_weights"
+        assert mat_info["readiness_state"] == "Missing"
 
     # Load actual models and verify single forward pass
     det_adapter = reg.get_detector()

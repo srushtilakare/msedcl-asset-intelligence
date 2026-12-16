@@ -68,6 +68,7 @@ class ModelSpec(BaseModel):
     requires_top_region: bool = False
     top_region_ratio: float = Field(default=0.4, gt=0.0, le=1.0)
     class_mapping: dict[int, str]
+    class_mapping_verified: bool | None = None
     preprocessing: PreprocessingSpec = Field(default_factory=PreprocessingSpec)
     hierarchy: HierarchySpec | None = None
     calibration: CalibrationSpec | None = None

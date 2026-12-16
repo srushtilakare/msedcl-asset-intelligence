@@ -11,14 +11,27 @@ import {
   Video,
 } from "lucide-react";
 import { Card, CardContent, CardDescription, CardHeader, CardTitle } from "@/components/ui/card";
-import { Button } from "@/components/ui/button";
+import { Button, buttonVariants } from "@/components/ui/button";
 import { StatusBadge } from "@/components/shared/StatusBadge";
 import {
   PlaybackSpeedControl,
   applyVideoPlaybackSpeed,
 } from "@/components/video/PlaybackSpeedControl";
+import {
+  AnnotationLayerToggles,
+  CategoryColorLegend,
+  DEFAULT_ANNOTATION_LAYERS,
+  ModelStatusesStrip,
+  formatConfidencePct,
+  getCategoryHex,
+  type AnnotationLayerState,
+} from "@/components/video/MultiModelAnnotationShared";
 import { processingService } from "@/services/processing-service";
-import type { AnnotatedVideoStatusResponse } from "@/types";
+import type {
+  AnnotatedVideoOverlaysResponse,
+  AnnotatedVideoStatusResponse,
+  TrackClassificationMetrics,
+} from "@/types";
 
 function formatBytes(bytes: number | undefined | null): string {
   if (!bytes || bytes <= 0) return "—";
@@ -44,6 +57,9 @@ export function AnnotatedInferenceVideoCard({
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState<string | null>(null);
   const [message, setMessage] = useState<string | null>(null);
+  const [overlays, setOverlays] = useState<AnnotatedVideoOverlaysResponse | null>(null);
+  const [currentVideoTime, setCurrentVideoTime] = useState<number>(0);
+  const [layers, setLayers] = useState<AnnotationLayerState>(DEFAULT_ANNOTATION_LAYERS);
   const videoRef = useRef<HTMLVideoElement | null>(null);
   const syncingSpeedRef = useRef<boolean>(false);
 
@@ -65,6 +81,16 @@ export function AnnotatedInferenceVideoCard({
         setViewMode((prev) => (prev === "segment" ? prev : "final"));
       } else if (res.partial_available) {
         setViewMode((prev) => (prev === "segment" ? prev : "partial"));
+      }
+      if (res.overlays_available) {
+        try {
+          const ov = await processingService.getAnnotatedVideoOverlays(surveyId);
+          setOverlays(ov);
+        } catch {
+          // Non-fatal if overlays metadata is not ready yet
+        }
+      } else {
+        setOverlays(null);
       }
       const segs = res.segments_manifest?.segments || [];
       if (segs.length > 0) {
@@ -193,6 +219,17 @@ export function AnnotatedInferenceVideoCard({
             <Film className="h-4 w-4 text-primary" />
             <CardTitle className="text-base">Annotated Inference Video</CardTitle>
             <StatusBadge status={displayStatus} />
+            {(finalAvail || partialAvail) && (
+              <span
+                className={`rounded border px-1.5 py-0.5 font-mono text-[10px] font-medium ${
+                  statusData?.is_finalized
+                    ? "border-emerald-300 bg-emerald-50 text-emerald-800"
+                    : "border-sky-300 bg-sky-50 text-sky-800"
+                }`}
+              >
+                {statusData?.is_finalized ? "Finalized Multi-Model Video" : "Live / Preliminary Video"}
+              </span>
+            )}
             {segManifest?.preserves_source_duration !== undefined && (
               <span className="rounded border bg-secondary px-1.5 py-0.5 font-mono text-[10px]">
                 {segManifest.preserves_source_duration
@@ -202,23 +239,39 @@ export function AnnotatedInferenceVideoCard({
             )}
           </div>
           <CardDescription className="text-xs">
-            Progressive H.264 MP4 containing actual model detection boxes, confidence scores, track IDs, and source timestamps (no second inference pass).
+            Progressive H.264 MP4 combining RT-DETR pole detection, ConvNeXt-Tiny electrical category, and ConvNeXtV2-Large material predictions (no second detection pass).
           </CardDescription>
         </div>
 
         <div className="flex flex-wrap items-center gap-1.5">
+          {statusData?.merged_video_available && (
+            <a
+              href={processingService.getMergedVideoDownloadUrl(surveyId)}
+              download
+              className={buttonVariants({ size: "xs", variant: "outline" })}
+            >
+              <Download className="mr-1 h-3 w-3" />
+              {(statusData.merged_video_sessions?.length ?? 0) > 1
+                ? "Download Merged Videos (ZIP)"
+                : "Download Merged Video"}
+            </a>
+          )}
           {partialAvail && (
-            <a href={processingService.getPartialAnnotatedVideoDownloadUrl(surveyId)} download>
-              <Button size="xs" variant="outline">
-                <Download className="mr-1 h-3 w-3" /> Download Partial Inference Video
-              </Button>
+            <a
+              href={processingService.getPartialAnnotatedVideoDownloadUrl(surveyId)}
+              download
+              className={buttonVariants({ size: "xs", variant: "outline" })}
+            >
+              <Download className="mr-1 h-3 w-3" /> Download Partial Inference Video
             </a>
           )}
           {finalAvail && (
-            <a href={processingService.getFinalAnnotatedVideoDownloadUrl(surveyId)} download>
-              <Button size="xs" variant="default">
-                <Download className="mr-1 h-3 w-3" /> Download Final Annotated Inference Video
-              </Button>
+            <a
+              href={processingService.getFinalAnnotatedVideoDownloadUrl(surveyId)}
+              download
+              className={buttonVariants({ size: "xs", variant: "default" })}
+            >
+              <Download className="mr-1 h-3 w-3" /> Download Final Annotated Inference Video
             </a>
           )}
           {(finalAvail || partialAvail) && readiness?.can_reconstruct && !activeJobRunning && (
@@ -246,6 +299,13 @@ export function AnnotatedInferenceVideoCard({
             {error}
           </div>
         )}
+        <ModelStatusesStrip
+          modelStatuses={statusData?.model_statuses}
+          classificationMetrics={
+            statusData?.performance_metrics as TrackClassificationMetrics | undefined
+          }
+        />
+        <CategoryColorLegend items={statusData?.category_color_legend} />
         {message && (
           <div className="rounded border border-emerald-200 bg-emerald-50 px-3 py-2 text-xs text-emerald-800">
             {message}
@@ -346,6 +406,8 @@ export function AnnotatedInferenceVideoCard({
               onLoadedMetadata={(e) => syncVideoSpeed(e.currentTarget, playbackSpeed)}
               onCanPlay={(e) => syncVideoSpeed(e.currentTarget, playbackSpeed)}
               onPlay={(e) => syncVideoSpeed(e.currentTarget, playbackSpeed)}
+              onTimeUpdate={(e) => setCurrentVideoTime(e.currentTarget.currentTime)}
+              onSeeked={(e) => setCurrentVideoTime(e.currentTarget.currentTime)}
               onRateChange={(e) => {
                 if (syncingSpeedRef.current) return;
                 if (e.currentTarget.readyState >= 2) {
@@ -361,6 +423,110 @@ export function AnnotatedInferenceVideoCard({
               <strong>Sampled Inference Video:</strong> Displays only frames actually processed by the detection model
               {segManifest?.sampling_label ? ` (${segManifest.sampling_label})` : ""}. Unsampled source frames are not claimed as model detections.
             </div>
+            {overlays && overlays.frames.length > 0 && viewMode === "final" && (
+              (() => {
+                const matched =
+                  overlays.frames.find(
+                    (f) =>
+                      currentVideoTime >= f.video_start_seconds &&
+                      currentVideoTime <= f.video_end_seconds
+                  ) ||
+                  overlays.frames.reduce((best, cur) =>
+                    Math.abs(cur.video_start_seconds - currentVideoTime) <
+                    Math.abs(best.video_start_seconds - currentVideoTime)
+                      ? cur
+                      : best
+                  );
+                return (
+                  <div className="space-y-2 rounded-md border bg-muted/20 p-2.5 text-xs">
+                    <div className="flex flex-wrap items-center justify-between gap-2">
+                      <AnnotationLayerToggles
+                        layers={layers}
+                        onChange={setLayers}
+                        title="Synchronized Telemetry Layers:"
+                      />
+                      <span className="font-mono text-[10px] text-muted-foreground">
+                        Frame #{matched.global_frame_index} · {matched.playback_timestamp} ·{" "}
+                        {matched.detections.length} pole(s)
+                      </span>
+                    </div>
+                    <p className="text-[10px] text-muted-foreground">
+                      Filters the synchronized timestamp telemetry table below; downloaded final MP4 keeps complete burned-in annotations.
+                    </p>
+                    {matched.detections.length > 0 ? (
+                      <div className="overflow-x-auto rounded border bg-background">
+                        <table className="w-full text-left font-mono text-[11px]">
+                          <thead className="border-b bg-muted/40">
+                            <tr>
+                              {layers.ids && <th className="p-1.5">Pole / Asset</th>}
+                              {layers.boxes && <th className="p-1.5">Box (px)</th>}
+                              {layers.detectionConfidence && <th className="p-1.5">Det Conf</th>}
+                              {layers.electrical && <th className="p-1.5">Category</th>}
+                              {layers.material && <th className="p-1.5">Material</th>}
+                            </tr>
+                          </thead>
+                          <tbody className="divide-y">
+                            {matched.detections.map((d, idx) => (
+                              <tr key={`${matched.sampled_index}-${d.track_id ?? idx}-${idx}`}>
+                                {layers.ids && (
+                                  <td className="p-1.5">
+                                    {d.asset_id
+                                      ? `${d.asset_id}${d.track_id !== null ? ` (T${String(d.track_id).padStart(3, "0")})` : ""}`
+                                      : d.track_id !== null
+                                        ? `Pole #${String(d.track_id).padStart(3, "0")}`
+                                        : "Pole"}
+                                  </td>
+                                )}
+                                {layers.boxes && (
+                                  <td className="p-1.5 text-muted-foreground">
+                                    [{d.bbox_out.join(", ")}]
+                                  </td>
+                                )}
+                                {layers.detectionConfidence && (
+                                  <td className="p-1.5">
+                                    {formatConfidencePct(d.detection_confidence)}
+                                  </td>
+                                )}
+                                {layers.electrical && (
+                                  <td className="p-1.5">
+                                    <span className="inline-flex items-center gap-1">
+                                      <span
+                                        className="inline-block h-2 w-2 rounded-full"
+                                        style={{ backgroundColor: getCategoryHex(d.predicted_class) }}
+                                      />
+                                      <span>
+                                        {d.category_label}
+                                        {d.predicted_class && d.classification_confidence !== null
+                                          ? ` (${formatConfidencePct(d.classification_confidence)})`
+                                          : ""}
+                                        {d.review_required ? " · Needs Review" : ""}
+                                      </span>
+                                    </span>
+                                  </td>
+                                )}
+                                {layers.material && (
+                                  <td className="p-1.5">
+                                    {d.material_label}
+                                    {d.pole_material && d.material_confidence !== null
+                                      ? ` (${formatConfidencePct(d.material_confidence)})`
+                                      : ""}
+                                    {d.pole_material && !d.material_mapping_verified ? " (Unverified)" : ""}
+                                  </td>
+                                )}
+                              </tr>
+                            ))}
+                          </tbody>
+                        </table>
+                      </div>
+                    ) : (
+                      <div className="text-[11px] text-muted-foreground">
+                        No pole detections in this video timestamp slice.
+                      </div>
+                    )}
+                  </div>
+                );
+              })()
+            )}
           </div>
         ) : (
           <div className="flex flex-col items-center justify-center gap-2 rounded-md border border-dashed bg-muted/20 p-6 text-center text-xs">

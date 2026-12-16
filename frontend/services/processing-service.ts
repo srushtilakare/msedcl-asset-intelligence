@@ -1,5 +1,6 @@
 import { apiRequest, buildApiUrl } from "./api";
 import type {
+  AnnotatedVideoOverlaysResponse,
   AnnotatedVideoStatusResponse,
   DirectoryBrowseResult,
   InputValidationManifest,
@@ -181,8 +182,8 @@ export const processingService = {
     return apiRequest(`/surveys/${surveyId}/live-inference`);
   },
 
-  getLiveInferenceFrameUrl(surveyId: string, frameSeq: number): string {
-    return buildApiUrl(`/surveys/${surveyId}/live-inference/frame?seq=${frameSeq}`);
+  getLiveInferenceFrameUrl(surveyId: string, frameSeq: number, raw = false): string {
+    return buildApiUrl(`/surveys/${surveyId}/live-inference/frame?seq=${frameSeq}${raw ? "&raw=true" : ""}`);
   },
 
   getLiveInferenceCropUrl(surveyId: string, cropPath: string): string {
@@ -216,6 +217,10 @@ export const processingService = {
     return apiRequest(`/surveys/${surveyId}/annotated-video/status`);
   },
 
+  getAnnotatedVideoOverlays(surveyId: string): Promise<AnnotatedVideoOverlaysResponse> {
+    return apiRequest(`/surveys/${surveyId}/annotated-video/overlays`);
+  },
+
   getAnnotatedVideoStreamUrl(surveyId: string, partial = false, cacheBust?: string | number): string {
     const q = new URLSearchParams();
     if (partial) q.set("partial", "true");
@@ -234,6 +239,11 @@ export const processingService = {
 
   getFinalAnnotatedVideoDownloadUrl(surveyId: string): string {
     return buildApiUrl(`/surveys/${surveyId}/exports/annotated_video/download`);
+  },
+
+  getMergedVideoDownloadUrl(surveyId: string, sessionId?: string): string {
+    const qs = sessionId ? `?session_id=${encodeURIComponent(sessionId)}` : "";
+    return buildApiUrl(`/surveys/${surveyId}/merged-video/download${qs}`);
   },
 
   reconstructAnnotatedVideo(

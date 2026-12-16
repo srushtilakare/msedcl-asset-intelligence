@@ -7,6 +7,7 @@ import json
 import os
 import shutil
 import subprocess
+import zipfile
 from pathlib import Path
 from typing import Annotated, Any, Literal
 
@@ -46,12 +47,14 @@ from backend.app.engines.models.config_loader import ModelConfigError, load_mode
 from backend.app.engines.models.registry import ModelRegistry, resolve_inference_device
 from backend.app.engines.models.runtime_utils import detect_cpu_topology, get_runtime_capabilities
 from backend.app.engines.video.annotated_video import (
+    CATEGORY_COLOR_LEGEND,
     _concat_mp4_segments_lossless,
     inspect_survey_reconstruction_readiness,
     reconstruct_annotated_video_from_artifacts,
 )
 from backend.app.engines.video.frame_processor import estimate_sampled_frames
 from backend.app.engines.video.metadata import extract_video_metadata
+from backend.app.engines.video.merger import _escape_concat_path
 from backend.app.repositories import pipeline_repository as repo
 from backend.app.workers.live_preview import live_inference_store
 from backend.app.schemas.pipeline import (
@@ -1143,13 +1146,216 @@ def list_survey_sessions(survey_id: str, db: DBSession):
             else None
         )
         merged_file = s_dir / "video" / "merged_video.mp4"
+        available_on_disk, downloadable, _ = _has_downloadable_session_video(survey_id, sid)
         sess["merged_video_available"] = merged_file.is_file()
+        sess["merged_video_downloadable"] = downloadable
         sess["preview_video_available"] = preview_path.is_file()
     return manifest
 
 
+def _resolve_session_dir(survey_id: str, session_id: str) -> Path:
+    sessions_base = (settings.processed_data_dir / survey_id / "sessions").resolve()
+    s_dir = (sessions_base / session_id).resolve()
+    try:
+        s_dir.relative_to(sessions_base)
+    except ValueError as exc:
+        raise HTTPException(
+            status_code=403,
+            detail="Access denied: invalid session directory.",
+        ) from exc
+    return s_dir
+
+
+def _load_session_clip_sources(survey_id: str, session_id: str) -> tuple[list[Path], bool]:
+    s_dir = _resolve_session_dir(survey_id, session_id)
+    video_dir = s_dir / "video"
+    stream_copy_compatible = True
+
+    sm_path = settings.processed_data_dir / survey_id / "manifests" / "session_manifest.json"
+    manifest_clips: list[dict[str, Any]] = []
+    if sm_path.is_file():
+        try:
+            sm = json.loads(sm_path.read_text(encoding="utf-8"))
+            for sess in sm.get("sessions") or []:
+                if sess.get("session_id") == session_id:
+                    stream_copy_compatible = bool(sess.get("stream_copy_compatible", True))
+                    manifest_clips = list(sess.get("clips") or [])
+                    break
+        except Exception:
+            pass
+
+    raw_clips: list[dict[str, Any]] = []
+    merge_rep_path = video_dir / "video_merge_report.json"
+    if merge_rep_path.is_file():
+        try:
+            rep = json.loads(merge_rep_path.read_text(encoding="utf-8"))
+            raw_clips = list(rep.get("clip_offsets") or [])
+        except Exception:
+            raw_clips = []
+    if not raw_clips:
+        raw_clips = manifest_clips
+
+    raw_clips.sort(key=lambda c: int(c.get("clip_index", 0)))
+    clip_paths: list[Path] = []
+    for item in raw_clips:
+        vp = item.get("video_path")
+        if not vp:
+            return [], stream_copy_compatible
+        resolved = Path(str(vp)).resolve()
+        if not resolved.is_file() or not _is_path_permitted(resolved):
+            return [], stream_copy_compatible
+        clip_paths.append(resolved)
+    return clip_paths, stream_copy_compatible
+
+
+def _has_downloadable_session_video(survey_id: str, session_id: str) -> tuple[bool, bool, int]:
+    s_dir = _resolve_session_dir(survey_id, session_id)
+    merged_file = s_dir / "video" / "merged_video.mp4"
+    if merged_file.is_file() and merged_file.stat().st_size > 0:
+        return True, True, merged_file.stat().st_size
+    clip_paths, _ = _load_session_clip_sources(survey_id, session_id)
+    if clip_paths:
+        return False, True, sum(p.stat().st_size for p in clip_paths)
+    return False, False, 0
+
+
+def _get_merged_video_sessions_summary(survey_id: str) -> dict[str, Any]:
+    proc_dir = settings.processed_data_dir / survey_id
+    sm_path = proc_dir / "manifests" / "session_manifest.json"
+    session_ids: list[str] = []
+    if sm_path.is_file():
+        try:
+            sm = json.loads(sm_path.read_text(encoding="utf-8"))
+            session_ids = [str(s["session_id"]) for s in (sm.get("sessions") or []) if s.get("session_id")]
+        except Exception:
+            session_ids = []
+    if not session_ids:
+        sessions_dir = proc_dir / "sessions"
+        if sessions_dir.is_dir():
+            session_ids = sorted(d.name for d in sessions_dir.iterdir() if d.is_dir())
+
+    sessions_info: list[dict[str, Any]] = []
+    for sid in session_ids:
+        avail_disk, downloadable, size_bytes = _has_downloadable_session_video(survey_id, sid)
+        if not downloadable:
+            continue
+        sessions_info.append(
+            {
+                "session_id": sid,
+                "available_on_disk": avail_disk,
+                "downloadable": downloadable,
+                "file_size_bytes": size_bytes,
+                "download_url": f"{settings.api_prefix}/surveys/{survey_id}/sessions/{sid}/download/merged_video",
+            }
+        )
+
+    available = len(sessions_info) > 0
+    return {
+        "merged_video_available": available,
+        "merged_video_download_url": (
+            f"{settings.api_prefix}/surveys/{survey_id}/merged-video/download"
+            if available
+            else None
+        ),
+        "merged_video_sessions": sessions_info,
+    }
+
+
+def _materialize_session_merged_video(survey_id: str, session_id: str) -> Path:
+    s_dir = _resolve_session_dir(survey_id, session_id)
+    video_dir = s_dir / "video"
+    merged_file = video_dir / "merged_video.mp4"
+    if merged_file.is_file() and merged_file.stat().st_size > 0:
+        return _ensure_within_base(merged_file, video_dir)
+
+    clip_paths, stream_copy_compatible = _load_session_clip_sources(survey_id, session_id)
+    if not clip_paths:
+        raise HTTPException(
+            status_code=404,
+            detail="Merged video file unavailable for this session.",
+        )
+    if len(clip_paths) == 1:
+        return clip_paths[0]
+
+    video_dir.mkdir(parents=True, exist_ok=True)
+    concat_list_path = video_dir / "concat_list_download.txt"
+    concat_list_path.write_text(
+        "\n".join(_escape_concat_path(p) for p in clip_paths) + "\n",
+        encoding="utf-8",
+    )
+    tmp_merged = video_dir / "merged_video.tmp.mp4"
+    if tmp_merged.exists():
+        tmp_merged.unlink(missing_ok=True)
+
+    reencoded = not stream_copy_compatible
+    if stream_copy_compatible:
+        cmd_copy = [
+            settings.ffmpeg_path,
+            "-y",
+            "-f",
+            "concat",
+            "-safe",
+            "0",
+            "-i",
+            str(concat_list_path),
+            "-map",
+            "0:v:0",
+            "-map",
+            "0:a?",
+            "-c",
+            "copy",
+            "-movflags",
+            "+faststart",
+            str(tmp_merged),
+        ]
+        proc = subprocess.run(cmd_copy, capture_output=True, text=True, check=False)
+        if proc.returncode != 0 or not tmp_merged.is_file() or tmp_merged.stat().st_size == 0:
+            reencoded = True
+
+    if reencoded:
+        cmd_re = [
+            settings.ffmpeg_path,
+            "-y",
+            "-f",
+            "concat",
+            "-safe",
+            "0",
+            "-i",
+            str(concat_list_path),
+            "-map",
+            "0:v:0",
+            "-map",
+            "0:a?",
+            "-c:v",
+            "libx264",
+            "-pix_fmt",
+            "yuv420p",
+            "-crf",
+            "18",
+            "-preset",
+            "fast",
+            "-vsync",
+            "vfr",
+            "-c:a",
+            "aac",
+            "-movflags",
+            "+faststart",
+            str(tmp_merged),
+        ]
+        proc = subprocess.run(cmd_re, capture_output=True, text=True, check=False)
+        if proc.returncode != 0 or not tmp_merged.is_file() or tmp_merged.stat().st_size == 0:
+            tmp_merged.unlink(missing_ok=True)
+            raise HTTPException(
+                status_code=500,
+                detail=f"Failed to materialize merged video: {proc.stderr.strip()[:300]}",
+            )
+
+    tmp_merged.replace(merged_file)
+    return _ensure_within_base(merged_file, video_dir)
+
+
 def _resolve_session_video_file(survey_id: str, session_id: str, preview: bool) -> Path:
-    s_dir = settings.processed_data_dir / survey_id / "sessions" / session_id
+    s_dir = _resolve_session_dir(survey_id, session_id)
     video_dir = s_dir / "video"
     if preview:
         preview_file = video_dir / "preview_h264.mp4"
@@ -1160,23 +1366,7 @@ def _resolve_session_video_file(survey_id: str, session_id: str, preview: bool) 
             detail="Browser preview H.264 file has not been generated yet.",
         )
 
-    merged_file = video_dir / "merged_video.mp4"
-    if merged_file.is_file():
-        return _ensure_within_base(merged_file, video_dir)
-
-    # Check if logical_merge_only was used for a single-clip session
-    merge_rep_path = video_dir / "video_merge_report.json"
-    if merge_rep_path.is_file():
-        rep = json.loads(merge_rep_path.read_text(encoding="utf-8"))
-        offsets = rep.get("clip_offsets") or []
-        if rep.get("mode") == "logical_timeline" and len(offsets) == 1:
-            src = Path(offsets[0]["video_path"]).resolve()
-            if src.is_file() and _is_path_permitted(src):
-                return src
-    raise HTTPException(
-        status_code=404,
-        detail="Merged video file unavailable for this session.",
-    )
+    return _materialize_session_merged_video(survey_id, session_id)
 
 
 @router.get("/surveys/{survey_id}/sessions/{session_id}/video")
@@ -1362,7 +1552,14 @@ def download_session_artifact(
     db: DBSession,
 ):
     _get_survey_or_404(db, survey_id)
-    s_dir = settings.processed_data_dir / survey_id / "sessions" / session_id
+    s_dir = _resolve_session_dir(survey_id, session_id)
+    if artifact_kind == "merged_video":
+        target = _materialize_session_merged_video(survey_id, session_id)
+        return FileResponse(
+            path=str(target),
+            media_type="video/mp4",
+            filename=f"{session_id}_merged_video.mp4",
+        )
     rel_map = {
         "merged_video": ("video/merged_video.mp4", "video/mp4"),
         "master_srt": ("telemetry/master.srt", "application/x-subrip"),
@@ -1375,6 +1572,57 @@ def download_session_artifact(
     rel_path, media_type = rel_map[artifact_kind]
     safe = _ensure_within_base(s_dir / rel_path, s_dir)
     return FileResponse(path=str(safe), media_type=media_type, filename=f"{session_id}_{safe.name}")
+
+
+@router.get("/surveys/{survey_id}/merged-video/download")
+def download_survey_merged_video(
+    survey_id: str,
+    db: DBSession,
+    session_id: str | None = None,
+):
+    """Download the survey's original merged MP4 (or a ZIP archive when multiple sessions exist)."""
+    _get_survey_or_404(db, survey_id)
+    if session_id is not None:
+        target = _materialize_session_merged_video(survey_id, session_id)
+        return FileResponse(
+            path=str(target),
+            media_type="video/mp4",
+            filename=f"{survey_id[:8]}_{session_id}_merged_video.mp4",
+        )
+
+    summary = _get_merged_video_sessions_summary(survey_id)
+    sessions_info = summary["merged_video_sessions"]
+    if not sessions_info:
+        raise HTTPException(
+            status_code=404,
+            detail="Merged video is not available for this survey yet. Run Preparation or Full Pipeline first.",
+        )
+
+    if len(sessions_info) == 1:
+        sid = sessions_info[0]["session_id"]
+        target = _materialize_session_merged_video(survey_id, sid)
+        return FileResponse(
+            path=str(target),
+            media_type="video/mp4",
+            filename=f"{survey_id[:8]}_{sid}_merged_video.mp4",
+        )
+
+    downloads_dir = settings.processed_data_dir / survey_id / "downloads"
+    downloads_dir.mkdir(parents=True, exist_ok=True)
+    zip_path = downloads_dir / f"{survey_id[:8]}_merged_videos.zip"
+    tmp_zip = downloads_dir / f"{survey_id[:8]}_merged_videos.tmp.zip"
+    with zipfile.ZipFile(tmp_zip, "w", compression=zipfile.ZIP_STORED) as zf:
+        for item in sessions_info:
+            sid = item["session_id"]
+            mp4_path = _materialize_session_merged_video(survey_id, sid)
+            zf.write(mp4_path, arcname=f"{sid}_merged_video.mp4")
+    tmp_zip.replace(zip_path)
+    safe_zip = _ensure_within_base(zip_path, downloads_dir)
+    return FileResponse(
+        path=str(safe_zip),
+        media_type="application/zip",
+        filename=f"{survey_id[:8]}_merged_videos.zip",
+    )
 
 
 # ==========================================
@@ -1532,6 +1780,19 @@ def get_survey_live_inference(survey_id: str, db: DBSession):
     if final_mp4.is_file() and final_mp4.stat().st_size > 0:
         status_dict["annotated_video_available"] = True
         status_dict["partial_video_available"] = True
+    meta_path = settings.output_dir / survey_id / "annotated_inference_meta.json"
+    if meta_path.is_file():
+        try:
+            meta_json = json.loads(meta_path.read_text(encoding="utf-8"))
+            if "is_finalized" in meta_json:
+                status_dict["is_finalized"] = bool(meta_json["is_finalized"])
+            if not status_dict.get("model_statuses") and meta_json.get("model_statuses"):
+                status_dict["model_statuses"] = meta_json["model_statuses"]
+        except Exception:
+            pass
+    status_dict.setdefault("category_color_legend", CATEGORY_COLOR_LEGEND)
+    merged_summary = _get_merged_video_sessions_summary(survey_id)
+    status_dict.update(merged_summary)
     return status_dict
 
 
@@ -1631,11 +1892,41 @@ def get_annotated_video_status(survey_id: str, db: DBSession):
     )
 
     readiness = inspect_survey_reconstruction_readiness(survey_id)
+    overlays_path = out_dir / "annotated_inference_overlays.json"
+    overlays_available = overlays_path.is_file() and overlays_path.stat().st_size > 0
+
+    rep_path = out_dir / "processing_report.json"
+    rep_data: dict[str, Any] = {}
+    if rep_path.is_file():
+        try:
+            rep_data = json.loads(rep_path.read_text(encoding="utf-8"))
+        except Exception:
+            rep_data = {}
+
+    model_statuses = (final_meta or {}).get("model_statuses") or rep_data.get("model_statuses") or {}
+    performance_metrics = (final_meta or {}).get("performance_metrics") or (
+        {"track_classification": rep_data.get("track_classification_metrics")}
+        if rep_data.get("track_classification_metrics")
+        else {}
+    )
+    is_finalized = bool((final_meta or {}).get("is_finalized", False))
+    merged_summary = _get_merged_video_sessions_summary(survey_id)
 
     return {
         "survey_run_id": survey_id,
+        **merged_summary,
         "final_available": final_available,
         "final_metadata": final_meta,
+        "is_finalized": is_finalized,
+        "model_statuses": model_statuses,
+        "category_color_legend": CATEGORY_COLOR_LEGEND,
+        "performance_metrics": performance_metrics,
+        "overlays_available": overlays_available,
+        "overlays_url": (
+            f"{settings.api_prefix}/surveys/{survey_id}/annotated-video/overlays"
+            if overlays_available
+            else None
+        ),
         "partial_available": partial_available,
         "segments_manifest": seg_manifest,
         "reconstruction_readiness": readiness,
@@ -1660,6 +1951,23 @@ def get_annotated_video_status(survey_id: str, db: DBSession):
             else None
         ),
     }
+
+
+@router.get("/surveys/{survey_id}/annotated-video/overlays")
+def get_annotated_video_overlays(survey_id: str, db: DBSession):
+    _get_survey_or_404(db, survey_id)
+    out_dir = settings.output_dir / survey_id
+    overlays_path = out_dir / "annotated_inference_overlays.json"
+    if not overlays_path.is_file() or overlays_path.stat().st_size == 0:
+        raise HTTPException(
+            status_code=404,
+            detail="Synchronized annotation overlay metadata is not available for this survey yet.",
+        )
+    safe = _ensure_within_base(overlays_path, out_dir)
+    try:
+        return json.loads(safe.read_text(encoding="utf-8"))
+    except Exception as exc:
+        raise HTTPException(status_code=500, detail=f"Failed to read overlay metadata: {exc}") from exc
 
 
 @router.get("/surveys/{survey_id}/annotated-video")
@@ -1724,10 +2032,47 @@ def reconstruct_survey_annotated_video(
     req = payload or ReconstructVideoRequest()
 
     assets = db.scalars(
-        select(PhysicalAsset).where(PhysicalAsset.survey_run_id == survey_id)
+        select(PhysicalAsset)
+        .options(selectinload(PhysicalAsset.attribute_predictions))
+        .where(PhysicalAsset.survey_run_id == survey_id)
     ).all()
+    rep_path = settings.output_dir / survey_id / "processing_report.json"
+    rep_data: dict[str, Any] = {}
+    if rep_path.is_file():
+        try:
+            rep_data = json.loads(rep_path.read_text(encoding="utf-8"))
+        except Exception:
+            rep_data = {}
+    model_statuses = rep_data.get("model_statuses") or {}
+    mat_verified_default = bool((model_statuses.get("pole_material") or {}).get("mapping_verified", False))
+
     track_to_asset: dict[int, dict[str, Any]] = {}
     for a in assets:
+        mat_rec = next(
+            (ap for ap in (a.attribute_predictions or []) if ap.attribute_name == "pole_material" or ap.model_name == "pole_material"),
+            None,
+        )
+        mat_val = a.pole_material
+        mat_conf = a.material_confidence
+        mat_status = "unavailable"
+        if mat_rec is not None:
+            raw_av = str(getattr(mat_rec, "availability_status", "") or "")
+            if mat_val and not mat_verified_default:
+                mat_status = "unverified"
+            elif raw_av in {"available", "finalized"} and mat_val:
+                mat_status = "finalized"
+            elif raw_av:
+                mat_status = raw_av
+            else:
+                mat_status = "unavailable"
+        elif mat_val:
+            mat_status = "finalized" if mat_verified_default else "unverified"
+
+        cls_status = (
+            "needs_review"
+            if a.review_required
+            else ("finalized" if a.predicted_class else "unavailable")
+        )
         try:
             tids = json.loads(a.supporting_track_ids_json) if a.supporting_track_ids_json else []
         except Exception:
@@ -1736,7 +2081,13 @@ def reconstruct_survey_annotated_video(
             track_to_asset[int(tid)] = {
                 "asset_code": a.asset_code,
                 "predicted_class": a.predicted_class,
-                "pole_material": a.pole_material,
+                "classification_confidence": a.classification_confidence,
+                "classification_status": cls_status,
+                "pole_material": mat_val,
+                "material_confidence": mat_conf,
+                "material_status": mat_status,
+                "material_mapping_verified": mat_verified_default if mat_status != "finalized" else True,
+                "review_required": bool(a.review_required),
             }
 
     try:
@@ -1745,6 +2096,8 @@ def reconstruct_survey_annotated_video(
             track_to_asset=track_to_asset,
             resolution_preset=req.resolution_preset,
             timing_mode=req.timing_mode,
+            is_finalized=bool(track_to_asset),
+            model_statuses=model_statuses or None,
         )
     except RuntimeError as exc:
         raise HTTPException(status_code=400, detail=str(exc)) from exc
@@ -1761,10 +2114,10 @@ def reconstruct_survey_annotated_video(
 
 
 @router.get("/surveys/{survey_id}/live-inference/frame")
-def get_survey_live_inference_frame(survey_id: str, db: DBSession):
+def get_survey_live_inference_frame(survey_id: str, db: DBSession, raw: bool = False):
     _get_survey_or_404(db, survey_id)
     reports_dir = settings.processed_data_dir / survey_id / "reports"
-    jpeg = live_inference_store.get_preview_frame_jpeg(survey_id, reports_dir=reports_dir)
+    jpeg = live_inference_store.get_preview_frame_jpeg(survey_id, reports_dir=reports_dir, raw=raw)
     if jpeg is None:
         raise HTTPException(status_code=404, detail="No live inference preview frame available yet.")
     return Response(
@@ -2438,7 +2791,17 @@ def list_all_survey_artifacts(survey_id: str, db: DBSession):
                 continue
             sid = s_dir.name
             base_dl = f"{settings.api_prefix}/surveys/{survey_id}/sessions/{sid}/download"
-            add_artifact("Merged Video", "video", s_dir / "video" / "merged_video.mp4", f"{base_dl}/merged_video", sid)
+            _, merged_dl_ok, merged_size = _has_downloadable_session_video(survey_id, sid)
+            artifacts.append(
+                {
+                    "name": "Merged Video",
+                    "category": "video",
+                    "session_id": sid,
+                    "available": merged_dl_ok,
+                    "file_size_bytes": merged_size,
+                    "download_url": f"{base_dl}/merged_video" if merged_dl_ok else None,
+                }
+            )
             add_artifact("Video Merge Report", "report", s_dir / "video" / "video_merge_report.json", f"{base_dl}/video_merge_report", sid)
             add_artifact("Master SRT", "telemetry", s_dir / "telemetry" / "master.srt", f"{base_dl}/master_srt", sid)
             add_artifact("Structured Telemetry (JSONL)", "telemetry", s_dir / "telemetry" / "master_telemetry.jsonl", f"{base_dl}/master_telemetry", sid)

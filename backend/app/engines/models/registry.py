@@ -94,6 +94,7 @@ def inspect_checkpoint_safely(weights_path: Path, spec: ModelSpec) -> dict[str, 
                 has_rtdetr = False
                 has_yolo = False
                 has_hier = False
+                has_metadata_keys = False
                 ultralytics_ver = None
                 yaml_file = None
                 for pn in pkl_names:
@@ -107,6 +108,8 @@ def inspect_checkpoint_safely(weights_path: Path, spec: ModelSpec) -> dict[str, 
                             if "DetectionModel" in g_str or "ClassificationModel" in g_str:
                                 has_yolo = True
                         elif isinstance(arg, str):
+                            if arg in {"classes", "class_names", "architecture", "epoch", "probability_mode"}:
+                                has_metadata_keys = True
                             if "group_head" in arg or "voltage_head" in arg:
                                 has_hier = True
                             if arg == "yaml_file" and i + 2 < len(ops) and isinstance(ops[i + 2][1], str):
@@ -139,9 +142,10 @@ def inspect_checkpoint_safely(weights_path: Path, spec: ModelSpec) -> dict[str, 
                     info["requires_architecture_module"] = True
                     if has_hier:
                         info["detected_head_type"] = "hierarchical_group_voltage"
-                    # Inspect lightweight pure-tensor dict metadata with weights_only=True
+                    # Inspect lightweight pure-tensor dict metadata with weights_only=True only when metadata keys exist
                     if (
-                        importlib.util.find_spec("torch") is not None
+                        has_metadata_keys
+                        and importlib.util.find_spec("torch") is not None
                         and all(
                             g.startswith(("collections", "torch")) or g.startswith("__builtin__")
                             for g in globals_found
@@ -267,6 +271,15 @@ class ModelRegistry:
             weights_path = spec.resolve_weights_path(self.base_dir)
             if name in self._adapters and self._adapters[name].is_loaded:
                 fsize = weights_path.stat().st_size if weights_path.is_file() else 0
+                adapter_obj = self._adapters[name]
+                mapping_ok = bool(getattr(adapter_obj, "mapping_verified", True))
+                if spec.task == "attribute" and getattr(spec, "class_mapping_verified", None) is False:
+                    mapping_ok = bool(getattr(adapter_obj, "mapping_verified", False))
+                r_state = (
+                    ("Inference verified" if mapping_ok else "Inference verified (Unverified Mapping)")
+                    if name in self._verified_inference
+                    else ("Ready" if mapping_ok else "Ready (Unverified Mapping)")
+                )
                 avail = ModelAvailability(
                     name=name,
                     task=spec.task,
@@ -279,11 +292,15 @@ class ModelRegistry:
                     architecture_ready=True,
                     status="available",
                     model_version=spec.model_version,
-                    details="Loaded adapter ready in memory.",
-                    readiness_state=(
-                        "Inference verified" if name in self._verified_inference else "Ready"
+                    details=(
+                        "Loaded adapter ready in memory."
+                        if mapping_ok
+                        else "Loaded adapter ready in memory; class-index mapping unverified."
                     ),
+                    readiness_state=r_state,
                     file_size_bytes=fsize,
+                    mapping_verified=mapping_ok,
+                    inspected_metadata={"mapping_verified": mapping_ok},
                 )
                 results[name] = avail.to_dict()
                 continue
@@ -313,27 +330,54 @@ class ModelRegistry:
             if not weights_exists:
                 status = "missing_weights"
                 readiness_state = "Missing"
+                mapping_verified = False
                 details = f"Weights file missing or empty at {weights_path}."
             elif inspected.get("compatibility_issue"):
                 status = "invalid_config"
                 readiness_state = "Configuration incomplete"
+                mapping_verified = False
                 details = str(inspected["compatibility_issue"])
             elif not arch_ready:
                 status = "missing_architecture"
                 readiness_state = "Architecture required"
+                mapping_verified = False
                 details = arch_msg
             elif not runtime_ok:
                 status = "missing_runtime"
                 readiness_state = "Dependency missing"
+                mapping_verified = False
                 details = runtime_msg
             elif name in self._load_errors:
                 status = "load_error"
                 readiness_state = "Load failed"
+                mapping_verified = False
                 details = self._load_errors[name]
             else:
                 status = "available"
-                readiness_state = "Inference verified" if name in self._verified_inference else "Ready"
-                details = f"Verified checkpoint & runtime ({runtime_msg})."
+                mapping_verified = True
+                if spec.task == "attribute":
+                    ckpt_classes = inspected.get("inspected_classes")
+                    if isinstance(ckpt_classes, (list, tuple)):
+                        expected = [spec.class_mapping[i] for i in sorted(spec.class_mapping)]
+                        mapping_verified = [str(c).strip().lower() for c in ckpt_classes] == [
+                            str(e).strip().lower() for e in expected
+                        ]
+                    elif getattr(spec, "class_mapping_verified", None) is not None:
+                        mapping_verified = bool(spec.class_mapping_verified)
+                    inspected["mapping_verified"] = mapping_verified
+                if name in self._verified_inference:
+                    readiness_state = (
+                        "Inference verified"
+                        if mapping_verified
+                        else "Inference verified (Unverified Mapping)"
+                    )
+                else:
+                    readiness_state = "Ready" if mapping_verified else "Ready (Unverified Mapping)"
+                details = (
+                    f"Verified checkpoint & runtime ({runtime_msg})."
+                    if mapping_verified
+                    else f"Checkpoint & runtime ready ({runtime_msg}); class-index mapping unverified against checkpoint metadata."
+                )
 
             if spec.required and status != "available":
                 required_missing.append(name)
@@ -354,6 +398,7 @@ class ModelRegistry:
                 readiness_state=readiness_state,
                 file_size_bytes=inspected.get("file_size_bytes", 0),
                 checkpoint_sha256=inspected.get("checkpoint_sha256"),
+                mapping_verified=mapping_verified,
                 inspected_metadata=inspected,
             )
             results[name] = avail.to_dict()

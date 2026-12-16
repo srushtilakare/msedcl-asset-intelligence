@@ -310,6 +310,7 @@ export interface RecordingSessionInfo {
     clip_boundary_checks: Array<Record<string, unknown>>;
   } | null;
   merged_video_available?: boolean;
+  merged_video_downloadable?: boolean;
   preview_video_available?: boolean;
 }
 
@@ -466,19 +467,43 @@ export interface LiveInferenceStatus {
   annotated_segments_count?: number;
   partial_video_available?: boolean;
   annotated_video_available?: boolean;
+  merged_video_available?: boolean;
+  merged_video_download_url?: string | null;
+  merged_video_sessions?: Array<{
+    session_id: string;
+    available_on_disk: boolean;
+    downloadable: boolean;
+    file_size_bytes: number;
+    download_url: string | null;
+  }>;
+  is_finalized?: boolean;
+  model_statuses?: Record<string, ModelStatusSummaryItem>;
+  classification_metrics?: TrackClassificationMetrics;
+  category_color_legend?: CategoryColorLegendItem[];
   total_detections: number;
   active_tracks: number;
   estimated_assets: number;
   selected_crops: number;
   frame_seq: number;
   has_preview_frame: boolean;
+  has_raw_preview_frame?: boolean;
   latest_detections: Array<{
     detection_id?: string;
     bounding_box?: number[];
+    frame_width?: number;
+    frame_height?: number;
     detection_confidence?: number;
     detected_class?: string;
     track_id?: number;
     asset_id?: string;
+    predicted_class?: string | null;
+    classification_confidence?: number | null;
+    classification_status?: string;
+    pole_material?: string | null;
+    material_confidence?: number | null;
+    material_status?: string;
+    material_mapping_verified?: boolean;
+    review_required?: boolean;
   }>;
   recent_crops: Array<{
     detection_id?: string;
@@ -487,9 +512,90 @@ export interface LiveInferenceStatus {
     asset_id?: string;
     confidence?: number;
     class_name?: string;
+    predicted_class?: string | null;
+    classification_confidence?: number | null;
+    classification_status?: string;
+    pole_material?: string | null;
+    material_confidence?: number | null;
+    material_status?: string;
     crop_path?: string;
   }>;
   updated_at?: number;
+}
+
+export interface CategoryColorLegendItem {
+  key: string;
+  label: string;
+  color_name: string;
+  hex: string;
+}
+
+export interface ModelStatusSummaryItem {
+  status: string;
+  readiness_state?: string;
+  architecture?: string | null;
+  model_version?: string | null;
+  device?: string | null;
+  classes?: string[];
+  mapping_verified?: boolean;
+}
+
+export interface TrackClassificationMetrics {
+  cached_tracks?: number;
+  max_entries?: number;
+  cache_hits?: number;
+  cache_misses?: number;
+  cache_reuse_ratio?: number;
+  electrical_invocations?: number;
+  material_invocations?: number;
+  reclassifications?: number;
+  electrical_failures?: number;
+  material_failures?: number;
+  total_classification_duration_s?: number;
+}
+
+export interface OverlayFrameDetection {
+  bbox_out: number[];
+  bbox_norm: number[];
+  track_id: number | null;
+  asset_id: string | null;
+  detection_confidence: number | null;
+  predicted_class: string | null;
+  category_label: string;
+  classification_confidence: number | null;
+  classification_status: string;
+  pole_material: string | null;
+  material_label: string;
+  material_confidence: number | null;
+  material_status: string;
+  material_mapping_verified: boolean;
+  review_required: boolean;
+  is_finalized: boolean;
+  lines: string[];
+}
+
+export interface AnnotatedVideoOverlaysResponse {
+  survey_run_id: string;
+  is_finalized: boolean;
+  width: number;
+  height: number;
+  encoder_fps: number;
+  preserves_source_duration: boolean;
+  duration_seconds: number;
+  category_color_legend: CategoryColorLegendItem[];
+  model_statuses: Record<string, ModelStatusSummaryItem>;
+  frames: Array<{
+    sampled_index: number;
+    global_frame_index: number;
+    source_frame_index: number;
+    source_clip_index: number;
+    playback_timestamp: string;
+    pts_ms: number;
+    video_start_seconds: number;
+    video_end_seconds: number;
+    is_interpolated_overlay: boolean;
+    detections: OverlayFrameDetection[];
+  }>;
 }
 
 export interface ModelStatusDetail {
@@ -517,6 +623,7 @@ export interface ModelStatusDetail {
   architecture_module?: string | null;
   supports_top_region?: boolean;
   requires_top_region?: boolean;
+  mapping_verified?: boolean;
   preprocessing?: Record<string, unknown>;
 }
 
@@ -800,6 +907,12 @@ export interface AnnotatedVideoStatusResponse {
     final_video_available?: boolean;
     segments?: AnnotatedVideoSegmentInfo[];
   } | null;
+  is_finalized?: boolean;
+  model_statuses?: Record<string, ModelStatusSummaryItem>;
+  category_color_legend?: CategoryColorLegendItem[];
+  performance_metrics?: Record<string, unknown>;
+  overlays_available?: boolean;
+  overlays_url?: string | null;
   reconstruction_readiness: {
     can_reconstruct: boolean;
     mode: string;
@@ -811,6 +924,15 @@ export interface AnnotatedVideoStatusResponse {
   partial_stream_url: string | null;
   download_url: string | null;
   partial_download_url: string | null;
+  merged_video_available?: boolean;
+  merged_video_download_url?: string | null;
+  merged_video_sessions?: Array<{
+    session_id: string;
+    available_on_disk: boolean;
+    downloadable: boolean;
+    file_size_bytes: number;
+    download_url: string | null;
+  }>;
 }
 
 export interface SamplingEstimateResponse {

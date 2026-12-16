@@ -598,3 +598,115 @@ test("Exports panel displays category-specific Sheet1 schema counts (81 / 107) w
   assert.ok(expSrc.includes("81"));
   assert.ok(expSrc.includes("schema_column_counts_by_category"));
 });
+
+test("Multi-model annotated video & live inference UI expose category legend, model statuses, and genuine overlay sync", async () => {
+  const { processingService } = await import("../services/processing-service.ts");
+  assert.equal(
+    processingService.getLiveInferenceFrameUrl("srv-mm", 7, true),
+    "http://127.0.0.1:8000/api/v1/surveys/srv-mm/live-inference/frame?seq=7&raw=true"
+  );
+
+  const origFetch = globalThis.fetch;
+  globalThis.fetch = createMockFetch([
+    [
+      "GET http://127.0.0.1:8000/api/v1/surveys/srv-mm/annotated-video/overlays",
+      () => ({
+        status: 200,
+        body: {
+          survey_run_id: "srv-mm",
+          is_finalized: true,
+          width: 1280,
+          height: 720,
+          encoder_fps: 2,
+          preserves_source_duration: true,
+          duration_seconds: 1.0,
+          category_color_legend: [],
+          model_statuses: {},
+          frames: [],
+        },
+      }),
+    ],
+  ]);
+  try {
+    const ov = await processingService.getAnnotatedVideoOverlays("srv-mm");
+    assert.equal(ov.is_finalized, true);
+    assert.equal(ov.width, 1280);
+  } finally {
+    globalThis.fetch = origFetch;
+  }
+
+  const sharedSrc = fs.readFileSync(
+    path.join(FRONTEND_ROOT, "components/video/MultiModelAnnotationShared.tsx"),
+    "utf8"
+  );
+  for (const token of ["#22c55e", "#f5cd08", "#3b82f6", "#a855f7", "#a0a0a0", "CategoryColorLegend", "ModelStatusesStrip", "AnnotationLayerToggles"]) {
+    assert.ok(sharedSrc.includes(token), `MultiModelAnnotationShared.tsx missing ${token}`);
+  }
+
+  const liveSrc = fs.readFileSync(
+    path.join(FRONTEND_ROOT, "components/processing/LiveInferencePanel.tsx"),
+    "utf8"
+  );
+  assert.ok(liveSrc.includes("Interactive Vector Overlays"));
+  assert.ok(liveSrc.includes("Live Preliminary Predictions"));
+  assert.ok(liveSrc.includes("AnnotationLayerToggles"));
+
+  const videoSrc = fs.readFileSync(
+    path.join(FRONTEND_ROOT, "components/video/AnnotatedInferenceVideoCard.tsx"),
+    "utf8"
+  );
+  assert.ok(videoSrc.includes("getAnnotatedVideoOverlays"));
+  assert.ok(videoSrc.includes("onTimeUpdate"));
+  assert.ok(videoSrc.includes("onSeeked"));
+  assert.ok(videoSrc.includes("Finalized Multi-Model Video"));
+});
+
+test("Original Merged Video tab navigation and merged video download controls are wired end-to-end", async () => {
+  const { processingService } = await import("../services/processing-service.ts");
+  assert.equal(
+    processingService.getMergedVideoDownloadUrl("srv-mv"),
+    "http://127.0.0.1:8000/api/v1/surveys/srv-mv/merged-video/download"
+  );
+  assert.equal(
+    processingService.getMergedVideoDownloadUrl("srv-mv", "session_001"),
+    "http://127.0.0.1:8000/api/v1/surveys/srv-mv/merged-video/download?session_id=session_001"
+  );
+
+  const surveyPageSrc = fs.readFileSync(
+    path.join(FRONTEND_ROOT, "app/surveys/[surveyId]/page.tsx"),
+    "utf8"
+  );
+  assert.ok(surveyPageSrc.includes("useRouter"));
+  assert.ok(surveyPageSrc.includes("usePathname"));
+  assert.ok(surveyPageSrc.includes("handleSelectTab"));
+  assert.ok(surveyPageSrc.includes("onNavigateTab={(tab) => handleSelectTab(tab as TabId)}"));
+
+  const monSrc = fs.readFileSync(
+    path.join(FRONTEND_ROOT, "components/processing/ProcessingMonitorPanel.tsx"),
+    "utf8"
+  );
+  assert.ok(monSrc.includes("onNavigateTab={onNavigateTab}"));
+
+  const liveSrc = fs.readFileSync(
+    path.join(FRONTEND_ROOT, "components/processing/LiveInferencePanel.tsx"),
+    "utf8"
+  );
+  assert.ok(liveSrc.includes("onNavigateTab"));
+  assert.ok(liveSrc.includes('onNavigateTab("video")'));
+  assert.ok(liveSrc.includes("Original Merged Video"));
+  assert.ok(liveSrc.includes("getMergedVideoDownloadUrl"));
+  assert.ok(liveSrc.includes("Download Merged Video"));
+
+  const cardSrc = fs.readFileSync(
+    path.join(FRONTEND_ROOT, "components/video/AnnotatedInferenceVideoCard.tsx"),
+    "utf8"
+  );
+  assert.ok(cardSrc.includes("getMergedVideoDownloadUrl"));
+  assert.ok(cardSrc.includes("Download Merged Video"));
+
+  const vtpSrc = fs.readFileSync(
+    path.join(FRONTEND_ROOT, "components/video/VideoTelemetryPanel.tsx"),
+    "utf8"
+  );
+  assert.ok(vtpSrc.includes("merged_video_downloadable"));
+});

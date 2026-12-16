@@ -46,9 +46,13 @@ class LiveInferenceSession:
     estimated_assets: int = 0
     selected_crops: int = 0
     frame_seq: int = 0
+    is_finalized: bool = False
+    model_statuses: dict[str, Any] = field(default_factory=dict)
+    classification_metrics: dict[str, Any] = field(default_factory=dict)
     latest_detections: list[dict[str, Any]] = field(default_factory=list)
     recent_crops: deque[dict[str, Any]] = field(default_factory=lambda: deque(maxlen=12))
     latest_frame_jpeg: bytes | None = None
+    latest_raw_frame_jpeg: bytes | None = None
     last_preview_ts: float = 0.0
     updated_at: float = field(default_factory=time.time)
 
@@ -78,66 +82,79 @@ class LiveInferenceSession:
             "annotated_segments_count": self.annotated_segments_count,
             "partial_video_available": self.partial_video_available,
             "annotated_video_available": self.annotated_video_available,
+            "is_finalized": self.is_finalized,
+            "model_statuses": self.model_statuses,
+            "classification_metrics": self.classification_metrics,
             "total_detections": self.total_detections,
             "active_tracks": self.active_tracks,
             "estimated_assets": self.estimated_assets,
             "selected_crops": self.selected_crops,
             "frame_seq": self.frame_seq,
             "has_preview_frame": self.latest_frame_jpeg is not None,
+            "has_raw_preview_frame": self.latest_raw_frame_jpeg is not None,
             "latest_detections": self.latest_detections,
             "recent_crops": list(self.recent_crops),
             "updated_at": self.updated_at,
         }
 
 
+def _resolve_preview_dimensions(frame_bgr: np.ndarray, max_width: int = 960) -> tuple[int, int]:
+    h, w = frame_bgr.shape[:2]
+    scale = min(1.0, max_width / float(max(1, w)))
+    out_w = max(2, int(round(w * scale)))
+    out_h = max(2, int(round(h * scale)))
+    if out_w % 2 != 0:
+        out_w = max(2, out_w - 1)
+    if out_h % 2 != 0:
+        out_h = max(2, out_h - 1)
+    return out_w, out_h
+
+
+def _encode_raw_preview(frame_bgr: np.ndarray, max_width: int = 960) -> bytes | None:
+    if frame_bgr is None or frame_bgr.size == 0:
+        return None
+    out_w, out_h = _resolve_preview_dimensions(frame_bgr, max_width=max_width)
+    h, w = frame_bgr.shape[:2]
+    if out_w < w or out_h < h:
+        resized = cv2.resize(frame_bgr, (out_w, out_h), interpolation=cv2.INTER_AREA)
+    else:
+        resized = frame_bgr
+    ok, encoded = cv2.imencode(".jpg", resized, [int(cv2.IMWRITE_JPEG_QUALITY), 75])
+    return encoded.tobytes() if ok else None
+
+
 def _encode_annotated_preview(
     frame_bgr: np.ndarray,
     detections: list[dict[str, Any]],
     max_width: int = 960,
+    *,
+    frame_index: int = 0,
+    source_frame_index: int | None = None,
+    playback_timestamp: str = "00:00:00.000",
+    active_tracks: int | None = None,
+    sampling_label: str = "LIVE STREAM",
 ) -> bytes | None:
     if frame_bgr is None or frame_bgr.size == 0:
         return None
-    h, w = frame_bgr.shape[:2]
-    scale = min(1.0, max_width / float(max(1, w)))
-    if scale < 1.0:
-        preview = cv2.resize(
-            frame_bgr,
-            (max(1, int(round(w * scale))), max(1, int(round(h * scale)))),
-            interpolation=cv2.INTER_AREA,
-        )
-    else:
-        preview = frame_bgr.copy()
+    from backend.app.engines.video.annotated_video import render_annotated_frame
 
-    ph, pw = preview.shape[:2]
-    sx = pw / float(max(1, w))
-    sy = ph / float(max(1, h))
-    # Draw detections using scaled boxes if detections carry original coordinates
-    for d in detections:
-        bbox = d.get("bounding_box") or []
-        if len(bbox) != 4:
-            continue
-        x1 = max(0, min(pw - 1, int(round(bbox[0] * sx))))
-        y1 = max(0, min(ph - 1, int(round(bbox[1] * sy))))
-        x2 = max(x1 + 1, min(pw, int(round(bbox[2] * sx))))
-        y2 = max(y1 + 1, min(ph, int(round(bbox[3] * sy))))
-        tid = d.get("track_id")
-        aid = d.get("asset_id")
-        conf = float(d.get("detection_confidence") or 0.0)
-        label_parts = []
-        if aid:
-            label_parts.append(str(aid))
-        elif tid is not None:
-            label_parts.append(f"T{tid}")
-        else:
-            label_parts.append(str(d.get("detected_class") or "pole"))
-        label_parts.append(f"{conf:.2f}")
-        label = " ".join(label_parts)
-        cv2.rectangle(preview, (x1, y1), (x2, y2), (34, 197, 94), 2)
-        ty = max(18, y1 - 6)
-        cv2.rectangle(preview, (x1, ty - 16), (min(pw, x1 + 190), ty + 4), (15, 23, 42), -1)
-        cv2.putText(preview, label, (x1 + 4, ty), cv2.FONT_HERSHEY_SIMPLEX, 0.5, (255, 255, 255), 1)
-
-    ok, encoded = cv2.imencode(".jpg", preview, [int(cv2.IMWRITE_JPEG_QUALITY), 75])
+    out_w, out_h = _resolve_preview_dimensions(frame_bgr, max_width=max_width)
+    preview = render_annotated_frame(
+        frame_bgr=frame_bgr,
+        detections=detections,
+        out_w=out_w,
+        out_h=out_h,
+        global_frame_index=int(frame_index),
+        source_frame_index=int(source_frame_index if source_frame_index is not None else frame_index),
+        source_clip_index=1,
+        playback_timestamp=playback_timestamp or "00:00:00.000",
+        pts_ms=0.0,
+        model_label="RT-DETR + ConvNeXt-Tiny + ConvNeXtV2-L",
+        sampling_label=sampling_label,
+        active_tracks_count=active_tracks,
+        is_finalized=False,
+    )
+    ok, encoded = cv2.imencode(".jpg", preview, [int(cv2.IMWRITE_JPEG_QUALITY), 78])
     return encoded.tobytes() if ok else None
 
 
@@ -193,7 +210,14 @@ class LiveInferenceStore:
         reports_dir: Path | None,
         encode_ts: float,
     ) -> None:
-        jpeg_bytes = _encode_annotated_preview(frame_bgr_copy, detections)
+        jpeg_bytes = _encode_annotated_preview(
+            frame_bgr_copy,
+            detections,
+            frame_index=frame_index,
+            source_frame_index=source_frame_index,
+            playback_timestamp=playback_timestamp,
+        )
+        raw_jpeg_bytes = _encode_raw_preview(frame_bgr_copy)
         if jpeg_bytes is None:
             return
         with self._lock:
@@ -205,6 +229,8 @@ class LiveInferenceStore:
                 sess.current_timestamp = playback_timestamp
                 sess.latest_detections = list(detections)
                 sess.latest_frame_jpeg = jpeg_bytes
+                if raw_jpeg_bytes is not None:
+                    sess.latest_raw_frame_jpeg = raw_jpeg_bytes
                 sess.frame_seq += 1
                 sess.last_preview_ts = encode_ts
                 snapshot_dict = sess.to_status_dict()
@@ -214,6 +240,8 @@ class LiveInferenceStore:
             try:
                 reports_dir.mkdir(parents=True, exist_ok=True)
                 (reports_dir / "live_preview.jpg").write_bytes(jpeg_bytes)
+                if raw_jpeg_bytes is not None:
+                    (reports_dir / "live_preview_raw.jpg").write_bytes(raw_jpeg_bytes)
                 (reports_dir / "live_status.json").write_text(
                     json.dumps(snapshot_dict, indent=2), encoding="utf-8"
                 )
@@ -256,6 +284,9 @@ class LiveInferenceStore:
         annotated_segments_count: int | None = None,
         partial_video_available: bool | None = None,
         annotated_video_available: bool | None = None,
+        is_finalized: bool | None = None,
+        model_statuses: dict[str, Any] | None = None,
+        classification_metrics: dict[str, Any] | None = None,
         non_blocking: bool = True,
     ) -> None:
         now = time.monotonic()
@@ -295,6 +326,12 @@ class LiveInferenceStore:
                 sess.partial_video_available = partial_video_available
             if annotated_video_available is not None:
                 sess.annotated_video_available = annotated_video_available
+            if is_finalized is not None:
+                sess.is_finalized = is_finalized
+            if model_statuses is not None:
+                sess.model_statuses = dict(model_statuses)
+            if classification_metrics is not None:
+                sess.classification_metrics = dict(classification_metrics)
             sess.total_detections = total_detections
             sess.active_tracks = active_tracks
             sess.estimated_assets = estimated_assets
@@ -310,7 +347,13 @@ class LiveInferenceStore:
                             "track_id": d.get("track_id"),
                             "asset_id": d.get("asset_id"),
                             "confidence": d.get("detection_confidence"),
-                            "class_name": d.get("detected_class"),
+                            "class_name": d.get("predicted_class") or d.get("detected_class"),
+                            "predicted_class": d.get("predicted_class"),
+                            "classification_confidence": d.get("classification_confidence"),
+                            "classification_status": d.get("classification_status"),
+                            "pole_material": d.get("pole_material"),
+                            "material_confidence": d.get("material_confidence"),
+                            "material_status": d.get("material_status"),
                             "crop_path": d.get("crop_path"),
                         }
                     )
@@ -359,6 +402,9 @@ class LiveInferenceStore:
         annotated_segments_count: int | None = None,
         partial_video_available: bool | None = None,
         annotated_video_available: bool | None = None,
+        is_finalized: bool | None = None,
+        model_statuses: dict[str, Any] | None = None,
+        classification_metrics: dict[str, Any] | None = None,
         reports_dir: Path | None = None,
     ) -> None:
         self.flush_preview(survey_run_id)
@@ -382,6 +428,12 @@ class LiveInferenceStore:
                 sess.partial_video_available = partial_video_available
             if annotated_video_available is not None:
                 sess.annotated_video_available = annotated_video_available
+            if is_finalized is not None:
+                sess.is_finalized = is_finalized
+            if model_statuses is not None:
+                sess.model_statuses = dict(model_statuses)
+            if classification_metrics is not None:
+                sess.classification_metrics = dict(classification_metrics)
             if status_message is not None:
                 sess.status_message = status_message
             elif status == "completed":
@@ -440,17 +492,34 @@ class LiveInferenceStore:
             "estimated_assets": 0,
             "selected_crops": 0,
             "frame_seq": 0,
+            "is_finalized": False,
+            "model_statuses": {},
+            "classification_metrics": {},
             "has_preview_frame": False,
+            "has_raw_preview_frame": False,
             "latest_detections": [],
             "recent_crops": [],
         }
 
-    def get_preview_frame_jpeg(self, survey_run_id: str, reports_dir: Path | None = None) -> bytes | None:
+    def get_preview_frame_jpeg(
+        self,
+        survey_run_id: str,
+        reports_dir: Path | None = None,
+        *,
+        raw: bool = False,
+    ) -> bytes | None:
         with self._lock:
             sess = self._sessions.get(survey_run_id)
-            if sess is not None and sess.latest_frame_jpeg is not None:
-                return sess.latest_frame_jpeg
+            if sess is not None:
+                if raw and sess.latest_raw_frame_jpeg is not None:
+                    return sess.latest_raw_frame_jpeg
+                if sess.latest_frame_jpeg is not None:
+                    return sess.latest_frame_jpeg
         if reports_dir is not None:
+            if raw:
+                raw_file = reports_dir / "live_preview_raw.jpg"
+                if raw_file.is_file():
+                    return raw_file.read_bytes()
             preview_file = reports_dir / "live_preview.jpg"
             if preview_file.is_file():
                 return preview_file.read_bytes()

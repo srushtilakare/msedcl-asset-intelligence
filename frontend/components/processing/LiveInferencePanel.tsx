@@ -4,10 +4,21 @@ import React, { useCallback, useEffect, useState } from "react";
 import Link from "next/link";
 import { Activity, Download, Eye, Film, Layers, RefreshCw } from "lucide-react";
 import { Card, CardContent, CardDescription, CardHeader, CardTitle } from "@/components/ui/card";
-import { Button } from "@/components/ui/button";
+import { Button, buttonVariants } from "@/components/ui/button";
 import { StatusBadge } from "@/components/shared/StatusBadge";
 import { EmptyState } from "@/components/shared/EmptyState";
 import { AnnotatedInferenceVideoCard } from "@/components/video/AnnotatedInferenceVideoCard";
+import {
+  AnnotationLayerToggles,
+  CategoryColorLegend,
+  DEFAULT_ANNOTATION_LAYERS,
+  ModelStatusesStrip,
+  formatCategoryDisplay,
+  formatConfidencePct,
+  formatMaterialDisplay,
+  getCategoryHex,
+  type AnnotationLayerState,
+} from "@/components/video/MultiModelAnnotationShared";
 import { assetService } from "@/services/asset-service";
 import { processingService } from "@/services/processing-service";
 import type { LiveInferenceStatus, PhysicalAssetSummary } from "@/types";
@@ -23,9 +34,11 @@ function formatEta(seconds: number | null | undefined): string {
 export function LiveInferencePanel({
   surveyId,
   activeJobRunning,
+  onNavigateTab,
 }: {
   surveyId: string;
   activeJobRunning?: boolean;
+  onNavigateTab?: (tab: string) => void;
 }) {
   const [live, setLive] = useState<LiveInferenceStatus | null>(null);
   const [savedAssets, setSavedAssets] = useState<PhysicalAssetSummary[]>([]);
@@ -33,6 +46,8 @@ export function LiveInferencePanel({
   const [failedAnnotated, setFailedAnnotated] = useState<Record<string, boolean>>({});
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState<string | null>(null);
+  const [layers, setLayers] = useState<AnnotationLayerState>(DEFAULT_ANNOTATION_LAYERS);
+  const [useInteractiveOverlay, setUseInteractiveOverlay] = useState<boolean>(true);
 
   const loadSavedAnnotated = useCallback(async () => {
     try {
@@ -93,8 +108,19 @@ export function LiveInferencePanel({
       <div className="flex flex-wrap items-center justify-between gap-2">
         <div className="flex items-center gap-2">
           <Eye className="h-4 w-4 text-primary" />
-          <h3 className="text-sm font-semibold">Live Pole Detection & Telemetry Preview</h3>
+          <h3 className="text-sm font-semibold">Live Multi-Model Inference & Telemetry Preview</h3>
           {live && <StatusBadge status={live.status} />}
+          {live && (
+            <span
+              className={`rounded border px-1.5 py-0.5 font-mono text-[10px] font-medium ${
+                live.is_finalized
+                  ? "border-emerald-300 bg-emerald-50 text-emerald-800"
+                  : "border-sky-300 bg-sky-50 text-sky-800"
+              }`}
+            >
+              {live.is_finalized ? "Finalized Asset Output" : "Live Preliminary Predictions"}
+            </span>
+          )}
           {live?.device && (
             <span className="rounded bg-secondary px-1.5 py-0.5 font-mono text-[10px] uppercase">
               Device: {live.device}
@@ -102,23 +128,51 @@ export function LiveInferencePanel({
           )}
         </div>
         <div className="flex flex-wrap items-center gap-2">
-          <Link href={`/surveys/${surveyId}?tab=video`}>
-            <Button size="xs" variant="outline">
+          {onNavigateTab ? (
+            <Button
+              type="button"
+              size="xs"
+              variant="outline"
+              onClick={() => onNavigateTab("video")}
+            >
               <Film className="mr-1 h-3 w-3" /> Original Merged Video
             </Button>
-          </Link>
+          ) : (
+            <Link
+              href={`/surveys/${surveyId}?tab=video`}
+              className={buttonVariants({ size: "xs", variant: "outline" })}
+            >
+              <Film className="mr-1 h-3 w-3" /> Original Merged Video
+            </Link>
+          )}
+          {live?.merged_video_available && (
+            <a
+              href={processingService.getMergedVideoDownloadUrl(surveyId)}
+              download
+              className={buttonVariants({ size: "xs", variant: "outline" })}
+            >
+              <Download className="mr-1 h-3 w-3" />
+              {(live.merged_video_sessions?.length ?? 0) > 1
+                ? "Download Merged Videos (ZIP)"
+                : "Download Merged Video"}
+            </a>
+          )}
           {live?.partial_video_available && (
-            <a href={processingService.getPartialAnnotatedVideoDownloadUrl(surveyId)} download>
-              <Button size="xs" variant="outline">
-                <Download className="mr-1 h-3 w-3" /> Download Partial Video
-              </Button>
+            <a
+              href={processingService.getPartialAnnotatedVideoDownloadUrl(surveyId)}
+              download
+              className={buttonVariants({ size: "xs", variant: "outline" })}
+            >
+              <Download className="mr-1 h-3 w-3" /> Download Partial Video
             </a>
           )}
           {live?.annotated_video_available && (
-            <a href={processingService.getFinalAnnotatedVideoDownloadUrl(surveyId)} download>
-              <Button size="xs" variant="default">
-                <Download className="mr-1 h-3 w-3" /> Download Final Video
-              </Button>
+            <a
+              href={processingService.getFinalAnnotatedVideoDownloadUrl(surveyId)}
+              download
+              className={buttonVariants({ size: "xs", variant: "default" })}
+            >
+              <Download className="mr-1 h-3 w-3" /> Download Final Video
             </a>
           )}
           <Button size="xs" variant="outline" onClick={() => void poll()}>
@@ -152,6 +206,15 @@ export function LiveInferencePanel({
               ? ` · Video Segments: ${live.annotated_segments_count}`
               : ""}
           </span>
+        </div>
+      )}
+      {live && (
+        <div className="space-y-2">
+          <ModelStatusesStrip
+            modelStatuses={live.model_statuses}
+            classificationMetrics={live.classification_metrics}
+          />
+          <CategoryColorLegend items={live.category_color_legend} />
         </div>
       )}
       {live && (
@@ -243,11 +306,132 @@ export function LiveInferencePanel({
               </div>
             </CardHeader>
             <CardContent className="space-y-3">
-              <img
-                src={processingService.getLiveInferenceFrameUrl(surveyId, live.frame_seq)}
-                alt={`Live inference frame ${live.current_frame_index ?? 0}`}
-                className="aspect-video w-full rounded-md border bg-slate-950 object-contain"
-              />
+              {live.has_raw_preview_frame && (
+                <div className="flex flex-wrap items-center justify-between gap-2 rounded-md border bg-muted/20 px-2.5 py-1.5">
+                  <AnnotationLayerToggles layers={layers} onChange={setLayers} />
+                  <Button
+                    type="button"
+                    size="xs"
+                    variant={useInteractiveOverlay ? "default" : "outline"}
+                    onClick={() => setUseInteractiveOverlay((v) => !v)}
+                  >
+                    {useInteractiveOverlay ? "Interactive Vector Overlays" : "Burned-In Server Frame"}
+                  </Button>
+                </div>
+              )}
+
+              {live.has_raw_preview_frame && useInteractiveOverlay ? (
+                (() => {
+                  const firstDet = live.latest_detections[0];
+                  const fw = Number(firstDet?.frame_width || 1920);
+                  const fh = Number(firstDet?.frame_height || 1080);
+                  return (
+                    <div className="relative aspect-video w-full overflow-hidden rounded-md border bg-slate-950">
+                      <img
+                        src={processingService.getLiveInferenceFrameUrl(surveyId, live.frame_seq, true)}
+                        alt={`Live unannotated frame ${live.current_frame_index ?? 0}`}
+                        className="h-full w-full object-contain"
+                      />
+                      <svg
+                        viewBox={`0 0 ${fw} ${fh}`}
+                        preserveAspectRatio="xMidYMid meet"
+                        className="pointer-events-none absolute inset-0 h-full w-full"
+                      >
+                        {live.latest_detections.map((d, idx) => {
+                          const bbox = d.bounding_box || [];
+                          if (bbox.length !== 4) return null;
+                          const [bx1, by1, bx2, by2] = bbox;
+                          const w = Math.max(4, bx2 - bx1);
+                          const h = Math.max(4, by2 - by1);
+                          const hex = getCategoryHex(d.predicted_class);
+                          const idLabel = d.asset_id
+                            ? d.asset_id
+                            : d.track_id !== undefined
+                              ? `Pole #${String(d.track_id).padStart(3, "0")}`
+                              : "Pole";
+                          const lines: string[] = [];
+                          const headParts: string[] = [];
+                          if (layers.ids) headParts.push(idLabel);
+                          if (layers.detectionConfidence && typeof d.detection_confidence === "number") {
+                            headParts.push(`Det: ${(d.detection_confidence * 100).toFixed(1)}%`);
+                          }
+                          if (headParts.length > 0) lines.push(headParts.join(" | "));
+                          if (layers.electrical) {
+                            const cat = formatCategoryDisplay(d.predicted_class, d.classification_status);
+                            const cPct =
+                              d.predicted_class && typeof d.classification_confidence === "number"
+                                ? ` | ${(d.classification_confidence * 100).toFixed(1)}%`
+                                : "";
+                            lines.push(`Category: ${cat}${cPct}`);
+                          }
+                          if (layers.material) {
+                            const mat = formatMaterialDisplay(d.pole_material, d.material_status);
+                            const mPct =
+                              d.pole_material && typeof d.material_confidence === "number"
+                                ? ` | ${(d.material_confidence * 100).toFixed(1)}%`
+                                : "";
+                            const unv = d.pole_material && d.material_mapping_verified === false ? " (Unverified)" : "";
+                            lines.push(`Material: ${mat}${mPct}${unv}`);
+                          }
+                          const scaleFactor = Math.max(1, fw / 1280);
+                          const fontSize = Math.round(16 * scaleFactor);
+                          const cardH = Math.max(24 * scaleFactor, lines.length * (fontSize + 6) + 10);
+                          const cardW = Math.min(fw * 0.45, Math.max(220 * scaleFactor, Math.max(...lines.map((l) => l.length), 12) * fontSize * 0.6));
+                          const cardX = Math.max(4, Math.min(fw - cardW - 4, bx1));
+                          const cardY = by1 - cardH - 6 > 4 ? by1 - cardH - 6 : Math.min(fh - cardH - 4, by2 + 6);
+                          return (
+                            <g key={`${d.detection_id || idx}`}>
+                              {layers.boxes && (
+                                <rect
+                                  x={bx1}
+                                  y={by1}
+                                  width={w}
+                                  height={h}
+                                  fill="none"
+                                  stroke={hex}
+                                  strokeWidth={Math.max(2, 3 * scaleFactor)}
+                                />
+                              )}
+                              {lines.length > 0 && (
+                                <g>
+                                  <rect
+                                    x={cardX}
+                                    y={cardY}
+                                    width={cardW}
+                                    height={cardH}
+                                    rx={4}
+                                    fill="rgba(15,23,42,0.88)"
+                                    stroke={hex}
+                                    strokeWidth={1.5 * scaleFactor}
+                                  />
+                                  {lines.map((ln, lIdx) => (
+                                    <text
+                                      key={lIdx}
+                                      x={cardX + 8 * scaleFactor}
+                                      y={cardY + (lIdx + 1) * (fontSize + 5)}
+                                      fill="#f8fafc"
+                                      fontSize={fontSize}
+                                      fontFamily="monospace"
+                                    >
+                                      {ln}
+                                    </text>
+                                  ))}
+                                </g>
+                              )}
+                            </g>
+                          );
+                        })}
+                      </svg>
+                    </div>
+                  );
+                })()
+              ) : (
+                <img
+                  src={processingService.getLiveInferenceFrameUrl(surveyId, live.frame_seq)}
+                  alt={`Live inference frame ${live.current_frame_index ?? 0}`}
+                  className="aspect-video w-full rounded-md border bg-slate-950 object-contain"
+                />
+              )}
               <div className="flex flex-wrap items-center justify-between gap-2 font-mono text-[11px] text-muted-foreground">
                 <span>Stage: {live.stage || "—"}</span>
                 <span>Progress: {live.progress_percent.toFixed(1)}%</span>
@@ -271,26 +455,46 @@ export function LiveInferencePanel({
               {live.latest_detections.length === 0 ? (
                 <p className="text-[11px] text-muted-foreground">No boxes on latest frame.</p>
               ) : (
-                <div className="max-h-40 overflow-y-auto rounded border">
+                <div className="max-h-48 overflow-y-auto rounded border">
                   <table className="w-full text-left font-mono text-[11px]">
                     <thead className="border-b bg-muted/40">
                       <tr>
-                        <th className="p-1.5">Track</th>
-                        <th className="p-1.5">Class</th>
-                        <th className="p-1.5">Conf</th>
+                        <th className="p-1.5">ID</th>
+                        <th className="p-1.5">Det</th>
+                        <th className="p-1.5">Category</th>
+                        <th className="p-1.5">Material</th>
                       </tr>
                     </thead>
                     <tbody className="divide-y">
                       {live.latest_detections.map((d, idx) => (
                         <tr key={`${d.detection_id || idx}`}>
                           <td className="p-1.5">
-                            {d.asset_id || (d.track_id !== undefined ? `T${d.track_id}` : "—")}
+                            {d.asset_id || (d.track_id !== undefined ? `#${String(d.track_id).padStart(3, "0")}` : "—")}
                           </td>
-                          <td className="p-1.5">{d.detected_class || "pole"}</td>
                           <td className="p-1.5">
-                            {typeof d.detection_confidence === "number"
-                              ? d.detection_confidence.toFixed(3)
-                              : "—"}
+                            {formatConfidencePct(d.detection_confidence)}
+                          </td>
+                          <td className="p-1.5">
+                            <span className="inline-flex items-center gap-1">
+                              <span
+                                className="inline-block h-2 w-2 rounded-full"
+                                style={{ backgroundColor: getCategoryHex(d.predicted_class) }}
+                              />
+                              <span>
+                                {formatCategoryDisplay(d.predicted_class, d.classification_status)}
+                                {d.predicted_class && typeof d.classification_confidence === "number"
+                                  ? ` (${formatConfidencePct(d.classification_confidence)})`
+                                  : ""}
+                                {d.review_required ? " · Review" : ""}
+                              </span>
+                            </span>
+                          </td>
+                          <td className="p-1.5">
+                            {formatMaterialDisplay(d.pole_material, d.material_status)}
+                            {d.pole_material && typeof d.material_confidence === "number"
+                              ? ` (${formatConfidencePct(d.material_confidence)})`
+                              : ""}
+                            {d.pole_material && d.material_mapping_verified === false ? " *" : ""}
                           </td>
                         </tr>
                       ))}
@@ -319,7 +523,8 @@ export function LiveInferencePanel({
                             className="h-20 w-full object-contain bg-slate-900"
                           />
                           <div className="truncate px-1 py-0.5 font-mono text-[10px] text-muted-foreground">
-                            T{c.track_id ?? "?"} · {c.confidence?.toFixed(2) ?? "—"}
+                            T{c.track_id ?? "?"} · {formatCategoryDisplay(c.predicted_class, c.classification_status)} ·{" "}
+                            {formatMaterialDisplay(c.pole_material, c.material_status)}
                           </div>
                         </div>
                       ) : null
@@ -348,10 +553,11 @@ export function LiveInferencePanel({
                 </CardDescription>
               </div>
               {selectedAssetId && (
-                <Link href={`/assets/${selectedAssetId}`}>
-                  <Button size="xs" variant="outline">
-                    Open Asset Dossier
-                  </Button>
+                <Link
+                  href={`/assets/${selectedAssetId}`}
+                  className={buttonVariants({ size: "xs", variant: "outline" })}
+                >
+                  Open Asset Dossier
                 </Link>
               )}
             </div>

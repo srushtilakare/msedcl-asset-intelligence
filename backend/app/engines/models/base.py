@@ -40,6 +40,7 @@ class ModelAvailability:
     readiness_state: str = "Missing"  # Missing | Inspection required | Dependency missing | Architecture required | Configuration incomplete | Ready | Load failed | Inference verified
     file_size_bytes: int = 0
     checkpoint_sha256: str | None = None
+    mapping_verified: bool = True
     inspected_metadata: dict[str, Any] = field(default_factory=dict)
 
     def to_dict(self) -> dict[str, Any]:
@@ -72,8 +73,9 @@ class AttributePredictionResult:
     confidence: float | None
     model_name: str
     model_version: str
-    availability_status: str  # available | unavailable | failed
+    availability_status: str  # available | unavailable | failed | uncertain
     details: str | None = None
+    mapping_verified: bool = True
 
 
 class BaseModelAdapter(ABC):
@@ -132,3 +134,10 @@ class BaseAttributeAdapter(BaseModelAdapter):
         crop_bgr: np.ndarray,
     ) -> AttributePredictionResult:
         """Predict an optional infrastructure attribute from a crop."""
+
+    def predict_attribute_batch(
+        self,
+        crops_bgr: list[np.ndarray],
+    ) -> list[AttributePredictionResult]:
+        """Predict an optional infrastructure attribute across a batch of crops."""
+        return [self.predict_attribute(crop) for crop in crops_bgr]

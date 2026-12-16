@@ -93,11 +93,14 @@ def infer_optional_attributes(
                                 f"Uncertain pole_material prediction ({float(pred.confidence):.3f} < "
                                 f"{float(adapter.spec.confidence_threshold):.2f}); left blank for VLM/manual review."
                             ),
+                            mapping_verified=bool(getattr(pred, "mapping_verified", True)),
                         )
                     )
                     continue
                 pred.predicted_value = norm_val
-                if not pred.details:
+                if not getattr(pred, "mapping_verified", True):
+                    pred.details = f"display_label={display_val}; unverified_class_mapping"
+                elif not pred.details:
                     pred.details = f"display_label={display_val}"
             results.append(pred)
         except Exception as exc:

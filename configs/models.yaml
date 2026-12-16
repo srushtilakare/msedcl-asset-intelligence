@@ -87,17 +87,18 @@ models:
     name: "pole_material"
     task: "attribute"
     attribute_name: "pole_material"
-    architecture: "classifier"
+    architecture: "convnextv2_large"
     format: "pth"
     weights_path: "models/attributes/pole_material/best.pth"
-    architecture_module: null
+    architecture_module: "backend.app.engines.models.convnextv2_material"
     required: false
     device: "auto"
     batch_size: 1
     input_width: 224
     input_height: 224
     confidence_threshold: 0.50
-    model_version: "awaiting_weights"
+    model_version: "convnextv2_large_rsj_psc"
+    class_mapping_verified: false
     class_mapping:
       0: "rsj"
       1: "psc"

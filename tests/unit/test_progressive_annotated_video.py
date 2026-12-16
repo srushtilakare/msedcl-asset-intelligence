@@ -276,6 +276,7 @@ def test_end_to_end_progressive_video_api_and_reconstruction(tmp_path, monkeypat
                 "sampling_mode": "fixed_fps",
                 "annotated_video_resolution": "720p",
                 "annotated_video_segment_frames": 5,
+                "enable_optional_attributes": False,
             },
         )
         assert res["status"] == "completed"

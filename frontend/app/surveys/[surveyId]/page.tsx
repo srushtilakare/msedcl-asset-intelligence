@@ -1,7 +1,7 @@
 "use client";
 
 import React, { Suspense, useCallback, useEffect, useState } from "react";
-import { useParams, useSearchParams } from "next/navigation";
+import { useParams, usePathname, useRouter, useSearchParams } from "next/navigation";
 import { Card, CardContent, CardDescription, CardHeader, CardTitle } from "@/components/ui/card";
 import { StatusBadge } from "@/components/shared/StatusBadge";
 import { InputValidationPanel } from "@/components/input/InputValidationPanel";
@@ -40,17 +40,32 @@ const TABS: Array<{ id: TabId; label: string }> = [
 function SurveyWorkspaceContent() {
   const params = useParams<{ surveyId: string }>();
   const searchParams = useSearchParams();
+  const router = useRouter();
+  const pathname = usePathname();
   const surveyId = params.surveyId;
   const { setContext } = useSurveyContext();
 
-  const initialTab = (searchParams.get("tab") as TabId) || "overview";
-  const [activeTab, setActiveTab] = useState<TabId>(
-    TABS.some((t) => t.id === initialTab) ? initialTab : "overview"
-  );
+  const rawTab = searchParams.get("tab");
+  const activeTab: TabId =
+    rawTab && TABS.some((t) => t.id === rawTab) ? (rawTab as TabId) : "overview";
   const [reviewSubTab, setReviewSubTab] = useState<"geo" | "cls">("geo");
   const [survey, setSurvey] = useState<SurveyDetails | null>(null);
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState<string | null>(null);
+
+  const handleSelectTab = useCallback(
+    (tab: TabId) => {
+      const nextParams = new URLSearchParams(searchParams.toString());
+      if (tab === "overview") {
+        nextParams.delete("tab");
+      } else {
+        nextParams.set("tab", tab);
+      }
+      const qs = nextParams.toString();
+      router.replace(qs ? `${pathname}?${qs}` : pathname, { scroll: false });
+    },
+    [pathname, router, searchParams]
+  );
 
   const load = useCallback(async () => {
     try {
@@ -125,7 +140,7 @@ function SurveyWorkspaceContent() {
             role="tab"
             aria-selected={activeTab === t.id}
             type="button"
-            onClick={() => setActiveTab(t.id)}
+            onClick={() => handleSelectTab(t.id)}
             className={`rounded-md px-3 py-1.5 text-xs font-semibold transition-colors ${
               activeTab === t.id
                 ? "bg-primary text-primary-foreground"
@@ -150,7 +165,7 @@ function SurveyWorkspaceContent() {
               <button
                 type="button"
                 className="text-primary hover:underline"
-                onClick={() => setActiveTab("input")}
+                onClick={() => handleSelectTab("input")}
               >
                 Manage input folder & validation →
               </button>
@@ -175,7 +190,7 @@ function SurveyWorkspaceContent() {
                 <button
                   type="button"
                   className="text-primary hover:underline"
-                  onClick={() => setActiveTab("input")}
+                  onClick={() => handleSelectTab("input")}
                 >
                   Inspect geotagged images →
                 </button>
@@ -183,7 +198,7 @@ function SurveyWorkspaceContent() {
                 <button
                   type="button"
                   className="text-primary hover:underline"
-                  onClick={() => setActiveTab("video")}
+                  onClick={() => handleSelectTab("video")}
                 >
                   Inspect video & master SRT →
                 </button>
@@ -203,7 +218,7 @@ function SurveyWorkspaceContent() {
               <button
                 type="button"
                 className="text-primary hover:underline"
-                onClick={() => setActiveTab("assets")}
+                onClick={() => handleSelectTab("assets")}
               >
                 Open inventory →
               </button>
@@ -221,7 +236,7 @@ function SurveyWorkspaceContent() {
               <button
                 type="button"
                 className="text-primary hover:underline"
-                onClick={() => setActiveTab("exports")}
+                onClick={() => handleSelectTab("exports")}
               >
                 Preview Excel & GIS exports →
               </button>
@@ -249,7 +264,7 @@ function SurveyWorkspaceContent() {
           imageProcessingMode={survey.image_processing_mode}
           recursiveScan={survey.recursive_scan}
           onJobFinished={() => void load()}
-          onNavigateTab={(tab) => setActiveTab(tab as TabId)}
+          onNavigateTab={(tab) => handleSelectTab(tab as TabId)}
         />
       )}
 
@@ -259,6 +274,7 @@ function SurveyWorkspaceContent() {
           activeJobRunning={
             survey.latest_job?.status === "pending" || survey.latest_job?.status === "running"
           }
+          onNavigateTab={(tab) => handleSelectTab(tab as TabId)}
         />
       )}
 

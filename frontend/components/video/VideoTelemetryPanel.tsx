@@ -3,7 +3,7 @@
 import React, { useCallback, useEffect, useRef, useState } from "react";
 import { Download, Film, RefreshCw, Search, Video } from "lucide-react";
 import { Card, CardContent, CardDescription, CardHeader, CardTitle } from "@/components/ui/card";
-import { Button } from "@/components/ui/button";
+import { Button, buttonVariants } from "@/components/ui/button";
 import { StatusBadge } from "@/components/shared/StatusBadge";
 import { EmptyState } from "@/components/shared/EmptyState";
 import { AnnotatedInferenceVideoCard } from "@/components/video/AnnotatedInferenceVideoCard";
@@ -55,7 +55,11 @@ export function VideoTelemetryPanel({ surveyId }: { surveyId: string }) {
       setManifest(res);
       setError(null);
       if (res.sessions.length > 0) {
-        setSelectedSessionId((prev) => prev || res.sessions[0].session_id);
+        setSelectedSessionId((prev) =>
+          prev && res.sessions.some((s) => s.session_id === prev)
+            ? prev
+            : res.sessions[0].session_id
+        );
       }
     } catch (err) {
       setError(err instanceof Error ? err.message : "Failed to load recording sessions.");
@@ -181,7 +185,7 @@ export function VideoTelemetryPanel({ surveyId }: { surveyId: string }) {
         </div>
 
         <div className="flex flex-wrap items-center gap-1.5">
-          {activeSession?.merged_video_available && (
+          {(activeSession?.merged_video_available || activeSession?.merged_video_downloadable) && (
             <a
               href={processingService.getSessionArtifactDownloadUrl(
                 surveyId,
@@ -189,10 +193,9 @@ export function VideoTelemetryPanel({ surveyId }: { surveyId: string }) {
                 "merged_video"
               )}
               download
+              className={buttonVariants({ size: "xs", variant: "outline" })}
             >
-              <Button size="xs" variant="outline">
-                <Download className="mr-1 h-3 w-3" /> Merged MP4
-              </Button>
+              <Download className="mr-1 h-3 w-3" /> Merged MP4
             </a>
           )}
           <a
@@ -202,10 +205,9 @@ export function VideoTelemetryPanel({ surveyId }: { surveyId: string }) {
               "master_srt"
             )}
             download
+            className={buttonVariants({ size: "xs", variant: "outline" })}
           >
-            <Button size="xs" variant="outline">
-              <Download className="mr-1 h-3 w-3" /> Master SRT
-            </Button>
+            <Download className="mr-1 h-3 w-3" /> Master SRT
           </a>
           <a
             href={processingService.getSessionArtifactDownloadUrl(
@@ -214,10 +216,9 @@ export function VideoTelemetryPanel({ surveyId }: { surveyId: string }) {
               "frame_mapping"
             )}
             download
+            className={buttonVariants({ size: "xs", variant: "outline" })}
           >
-            <Button size="xs" variant="outline">
-              <Download className="mr-1 h-3 w-3" /> Frame Mapping
-            </Button>
+            <Download className="mr-1 h-3 w-3" /> Frame Mapping
           </a>
           <a
             href={processingService.getSessionArtifactDownloadUrl(
@@ -226,10 +227,9 @@ export function VideoTelemetryPanel({ surveyId }: { surveyId: string }) {
               "sync_report"
             )}
             download
+            className={buttonVariants({ size: "xs", variant: "outline" })}
           >
-            <Button size="xs" variant="outline">
-              <Download className="mr-1 h-3 w-3" /> Sync Report
-            </Button>
+            <Download className="mr-1 h-3 w-3" /> Sync Report
           </a>
         </div>
       </div>

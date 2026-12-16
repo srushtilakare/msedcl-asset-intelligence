@@ -110,6 +110,9 @@ class ProcessSurveyRequest(BaseModel):
     verification_low_conf_threshold: float | None = Field(default=None, ge=0.0, le=1.0)
     accuracy_profile: Literal["baseline", "balanced", "experimental_accuracy_improvement"] | None = None
     enable_optional_attributes: bool | None = None
+    live_track_classification_enabled: bool | None = None
+    live_max_classifications_per_frame: int | None = Field(default=None, ge=1, le=32)
+    live_max_classifications_per_track: int | None = Field(default=None, ge=1, le=10)
     image_enhancement_enabled: bool | None = None
     image_enhancement_profile: Literal["disabled", "fast", "balanced", "quality_priority"] | None = None
     classification_input_policy: Literal["original_only", "enhanced_if_accepted", "benchmark_original_and_enhanced"] | None = None

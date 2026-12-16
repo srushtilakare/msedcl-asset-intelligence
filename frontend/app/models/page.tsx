@@ -222,11 +222,16 @@ export default function ModelsPage() {
                 </div>
 
                 {m.class_mapping && (
-                  <div className="mt-2 text-[11px]">
+                  <div className="mt-2 flex flex-wrap items-center gap-2 text-[11px]">
                     <span className="font-semibold">Class Mapping:</span>{" "}
                     <span className="font-mono text-muted-foreground">
                       {JSON.stringify(m.class_mapping)}
                     </span>
+                    {m.mapping_verified === false && (
+                      <span className="rounded border border-amber-300 bg-amber-50 px-1.5 py-0.5 font-medium text-amber-800">
+                        Unverified Mapping
+                      </span>
+                    )}
                   </div>
                 )}
 

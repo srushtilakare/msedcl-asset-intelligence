@@ -603,13 +603,17 @@ class HierarchicalConvNeXtClassifierAdapter(BaseClassifierAdapter):
 
 
 class GenericAttributeAdapter(BaseAttributeAdapter):
-    """Adapter for optional electrical asset attribute models."""
+    """Adapter for optional electrical asset attribute models (e.g. ConvNeXt V2 Large RSJ/PSC)."""
 
     def __init__(self, spec: ModelSpec, resolved_device: str = "cpu", base_dir: Path | None = None) -> None:
         super().__init__(spec, resolved_device=resolved_device)
         self.base_dir = base_dir
         self._model: Any = None
         self._backend_kind: str = spec.format
+        self.mapping_verified: bool = bool(
+            True if getattr(spec, "class_mapping_verified", None) is None else spec.class_mapping_verified
+        )
+        self.checkpoint_metadata: dict[str, Any] = {}
 
     def load(self) -> None:
         weights_path = self.spec.resolve_weights_path(self.base_dir)
@@ -623,12 +627,31 @@ class GenericAttributeAdapter(BaseAttributeAdapter):
                 )
             torch = _import_torch()
             mod = _load_architecture_callable(self.spec.architecture_module)
-            model = mod.build_model(self.spec)
-            ckpt = torch.load(str(weights_path), map_location=self.resolved_device)
-            state_dict = ckpt.get("model_state_dict") or ckpt.get("state_dict") or ckpt
-            model.load_state_dict(state_dict)
-            model.to(self.resolved_device)
-            model.eval()
+            if hasattr(mod, "load_model"):
+                loaded = mod.load_model(weights_path, self.spec, self.resolved_device)
+                if isinstance(loaded, tuple) and len(loaded) == 2:
+                    model, meta = loaded
+                    self.checkpoint_metadata = dict(meta or {})
+                else:
+                    model = loaded
+                    self.checkpoint_metadata = {}
+                if "mapping_verified" in self.checkpoint_metadata:
+                    self.mapping_verified = bool(self.checkpoint_metadata["mapping_verified"])
+            elif hasattr(mod, "build_model"):
+                model = mod.build_model(self.spec)
+                ckpt = torch.load(str(weights_path), map_location="cpu", weights_only=True)
+                state_dict = (
+                    ckpt.get("model_state") or ckpt.get("model_state_dict") or ckpt.get("state_dict") or ckpt
+                    if isinstance(ckpt, dict)
+                    else ckpt
+                )
+                model.load_state_dict(state_dict)
+                model.to(self.resolved_device)
+                model.eval()
+            else:
+                raise ModelLoadingError(
+                    f"architecture_module '{self.spec.architecture_module}' must expose load_model or build_model."
+                )
             self._model = model
             self._backend_kind = "pytorch_module"
         elif self.spec.format == "torchscript":
@@ -638,12 +661,42 @@ class GenericAttributeAdapter(BaseAttributeAdapter):
             self._backend_kind = "torchscript"
         elif self.spec.format == "onnx":
             ort = _import_onnxruntime()
-            self._model = ort.InferenceSession(str(weights_path), providers=["CPUExecutionProvider"])
+            providers = (
+                ["CUDAExecutionProvider", "CPUExecutionProvider"]
+                if self.resolved_device.startswith("cuda")
+                else ["CPUExecutionProvider"]
+            )
+            self._model = ort.InferenceSession(str(weights_path), providers=providers)
             self._backend_kind = "onnx"
         else:
             raise ModelLoadingError(f"Unsupported attribute format: {self.spec.format}")
 
         self._loaded = True
+
+    def _build_prediction_from_logits(self, logits_vec: np.ndarray) -> AttributePredictionResult:
+        attr_name = self.spec.attribute_name or self.spec.name
+        arr = np.asarray(logits_vec, dtype=np.float32).reshape(-1)
+        if arr.shape[0] != len(self.spec.class_mapping):
+            raise ModelValidationError(
+                f"Attribute model '{self.spec.name}' output dim {arr.shape[0]} != class_mapping size {len(self.spec.class_mapping)}."
+            )
+        if not np.all(np.isfinite(arr)):
+            raise ModelValidationError(f"Attribute model '{self.spec.name}' produced non-finite logits.")
+        probs = _softmax(arr)
+        best_idx = int(np.argmax(probs))
+        best_conf = float(probs[best_idx])
+        label = self.spec.class_mapping.get(best_idx)
+        details = None if self.mapping_verified else "unverified_class_mapping"
+        return AttributePredictionResult(
+            attribute_name=attr_name,
+            predicted_value=label,
+            confidence=best_conf,
+            model_name=self.spec.name,
+            model_version=self.spec.model_version,
+            availability_status="available",
+            details=details,
+            mapping_verified=self.mapping_verified,
+        )
 
     def predict_attribute(self, crop_bgr: np.ndarray) -> AttributePredictionResult:
         attr_name = self.spec.attribute_name or self.spec.name
@@ -656,6 +709,7 @@ class GenericAttributeAdapter(BaseAttributeAdapter):
                 model_version=self.spec.model_version,
                 availability_status="unavailable",
                 details="Optional attribute model not loaded.",
+                mapping_verified=self.mapping_verified,
             )
 
         nchw = preprocess_image_nchw(crop_bgr, self.spec)
@@ -667,15 +721,17 @@ class GenericAttributeAdapter(BaseAttributeAdapter):
             inp_name = self._model.get_inputs()[0].name
             logits = self._model.run(None, {inp_name: nchw})[0]
 
-        probs = _softmax(np.asarray(logits, dtype=np.float32).reshape(-1))
-        best_idx = int(np.argmax(probs))
-        best_conf = float(probs[best_idx])
-        label = self.spec.class_mapping.get(best_idx)
-        return AttributePredictionResult(
-            attribute_name=attr_name,
-            predicted_value=label,
-            confidence=best_conf,
-            model_name=self.spec.name,
-            model_version=self.spec.model_version,
-            availability_status="available",
-        )
+        return self._build_prediction_from_logits(logits)
+
+    def predict_attribute_batch(self, crops_bgr: list[np.ndarray]) -> list[AttributePredictionResult]:
+        if not crops_bgr:
+            return []
+        if not self._loaded or self._backend_kind not in {"pytorch_module", "torchscript"}:
+            return [self.predict_attribute(crop) for crop in crops_bgr]
+
+        torch = _import_torch()
+        tensors = [preprocess_image_nchw(crop, self.spec) for crop in crops_bgr]
+        batch = np.concatenate(tensors, axis=0)
+        with torch.inference_mode():
+            logits = self._model(torch.from_numpy(batch).to(self.resolved_device)).detach().cpu().numpy()
+        return [self._build_prediction_from_logits(logits[i : i + 1]) for i in range(len(crops_bgr))]

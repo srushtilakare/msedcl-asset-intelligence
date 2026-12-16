@@ -6,6 +6,7 @@ import json
 import logging
 import math
 import os
+import shutil
 import subprocess
 import threading
 import time
@@ -22,12 +23,310 @@ logger = logging.getLogger(__name__)
 
 
 CLASS_COLORS_BGR: dict[str, tuple[int, int, int]] = {
-    "11kv_pole": (245, 158, 11),   # Amber/blue-ish in BGR -> wait: BGR (11, 158, 245) = orange/amber
-    "33kv_pole": (68, 68, 239),    # Red
-    "dtc": (217, 70, 239),         # Magenta/Purple
-    "lt_pole": (129, 185, 16),     # Emerald
-    "electrical_pole": (94, 197, 34),  # Green
+    "11kv_pole": (34, 197, 94),       # Green (#22c55e)
+    "11kv": (34, 197, 94),
+    "33kv_pole": (8, 205, 245),       # Yellow (#f5cd08)
+    "33kv": (8, 205, 245),
+    "lt_pole": (246, 130, 59),        # Blue (#3b82f6)
+    "lt": (246, 130, 59),
+    "dtc": (247, 85, 168),            # Purple (#a855f7)
+    "pending": (160, 160, 160),       # Grey (#a0a0a0)
+    "unclassified": (160, 160, 160),  # Grey (#a0a0a0)
+    "electrical_pole": (160, 160, 160),
 }
+
+PENDING_COLOR_BGR: tuple[int, int, int] = (160, 160, 160)
+
+CATEGORY_COLOR_LEGEND: list[dict[str, str]] = [
+    {"key": "11kv_pole", "label": "11kV", "color_name": "Green", "hex": "#22c55e"},
+    {"key": "33kv_pole", "label": "33kV", "color_name": "Yellow", "hex": "#f5cd08"},
+    {"key": "lt_pole", "label": "LT", "color_name": "Blue", "hex": "#3b82f6"},
+    {"key": "dtc", "label": "DTC", "color_name": "Purple", "hex": "#a855f7"},
+    {"key": "pending", "label": "Pending / Unclassified", "color_name": "Grey", "hex": "#a0a0a0"},
+]
+
+_ELEC_DISPLAY_NAMES: dict[str, str] = {
+    "11kv_pole": "11kV",
+    "11kv": "11kV",
+    "33kv_pole": "33kV",
+    "33kv": "33kV",
+    "lt_pole": "LT",
+    "lt": "LT",
+    "dtc": "DTC",
+}
+
+_MAT_DISPLAY_NAMES: dict[str, str] = {
+    "rsj": "RSJ",
+    "psc": "PSC",
+    "rail_pole": "Rail",
+    "tubular": "Tubular",
+    "wood": "Wood",
+}
+
+
+def format_electrical_category(raw_cls: str | None) -> str:
+    """Format canonical electrical pole class into concise readable category text."""
+    if not raw_cls:
+        return "Pending"
+    norm = str(raw_cls).strip().lower()
+    if norm in _ELEC_DISPLAY_NAMES:
+        return _ELEC_DISPLAY_NAMES[norm]
+    if norm in {"pending", "unclassified", "unknown", "electrical_pole"}:
+        return "Pending"
+    if norm == "unavailable":
+        return "Unavailable"
+    return str(raw_cls).upper()
+
+
+def format_material_label(raw_mat: str | None) -> str:
+    """Format canonical pole material into concise readable material text."""
+    if not raw_mat:
+        return "Pending"
+    norm = str(raw_mat).strip().lower()
+    if norm in _MAT_DISPLAY_NAMES:
+        return _MAT_DISPLAY_NAMES[norm]
+    if norm in {"pending", "unclassified", "unknown"}:
+        return "Pending"
+    if norm == "unavailable":
+        return "Unavailable"
+    return str(raw_mat).upper()
+
+
+def resolve_category_color_bgr(predicted_class: str | None) -> tuple[int, int, int]:
+    """Return consistent category-based BGR color, or Grey when pending/unclassified."""
+    if not predicted_class:
+        return PENDING_COLOR_BGR
+    norm = str(predicted_class).strip().lower()
+    return CLASS_COLORS_BGR.get(norm, PENDING_COLOR_BGR)
+
+
+def resolve_pole_annotation_fields(
+    det: dict[str, Any],
+    track_to_asset: dict[int, dict[str, Any]] | None = None,
+    *,
+    is_finalized: bool = False,
+) -> dict[str, Any]:
+    """Resolve unified per-pole detection, electrical, and material fields without conflating scores."""
+    tid_raw = det.get("track_id")
+    try:
+        tid = int(tid_raw) if tid_raw is not None else None
+    except (TypeError, ValueError):
+        tid = None
+
+    asset_info = (track_to_asset or {}).get(tid) if (tid is not None and track_to_asset) else None
+
+    if is_finalized and asset_info:
+        asset_code = asset_info.get("asset_code") or det.get("asset_id")
+        pred_cls = asset_info.get("predicted_class") or det.get("predicted_class")
+        cls_conf = asset_info.get("classification_confidence")
+        if cls_conf is None:
+            cls_conf = det.get("classification_confidence")
+        cls_status = str(asset_info.get("classification_status") or det.get("classification_status") or ("finalized" if pred_cls else "unavailable"))
+        pole_mat = asset_info.get("pole_material")
+        if pole_mat is None and asset_info.get("material_status") is None:
+            pole_mat = det.get("pole_material")
+        mat_conf = asset_info.get("material_confidence")
+        mat_status = str(asset_info.get("material_status") or det.get("material_status") or ("finalized" if pole_mat else "unavailable"))
+        mat_verified = asset_info.get("material_mapping_verified")
+        if mat_verified is None:
+            mat_verified = det.get("material_mapping_verified", True)
+        review_required = bool(asset_info.get("review_required", det.get("review_required", False)))
+    else:
+        asset_code = det.get("asset_id") or (asset_info.get("asset_code") if asset_info else None)
+        pred_cls = det.get("predicted_class") or (asset_info.get("predicted_class") if asset_info else None)
+        cls_conf = det.get("classification_confidence")
+        if cls_conf is None and asset_info is not None:
+            cls_conf = asset_info.get("classification_confidence")
+        cls_status = str(
+            det.get("classification_status")
+            or (asset_info.get("classification_status") if asset_info else None)
+            or ("live_cached" if pred_cls else "pending")
+        )
+        pole_mat = det.get("pole_material") if det.get("pole_material") is not None else (asset_info.get("pole_material") if asset_info else None)
+        mat_conf = det.get("material_confidence")
+        if mat_conf is None and asset_info is not None:
+            mat_conf = asset_info.get("material_confidence")
+        mat_status = str(
+            det.get("material_status")
+            or (asset_info.get("material_status") if asset_info else None)
+            or ("live_cached" if pole_mat else "pending")
+        )
+        mat_verified = det.get("material_mapping_verified")
+        if mat_verified is None and asset_info is not None:
+            mat_verified = asset_info.get("material_mapping_verified")
+        if mat_verified is None:
+            mat_verified = True
+        review_required = bool(det.get("review_required", asset_info.get("review_required", False) if asset_info else False))
+
+    det_conf_raw = det.get("detection_confidence")
+    det_conf = float(det_conf_raw) if det_conf_raw is not None else None
+    cls_conf_f = float(cls_conf) if cls_conf is not None else None
+    mat_conf_f = float(mat_conf) if mat_conf is not None else None
+
+    if pred_cls and str(pred_cls).strip().lower() in {"pending", "unclassified", "unknown", "unavailable", "electrical_pole"}:
+        if str(pred_cls).strip().lower() == "unavailable":
+            cls_status = "unavailable"
+        pred_cls = None
+    if pole_mat and str(pole_mat).strip().lower() in {"pending", "unclassified", "unknown", "unavailable"}:
+        if str(pole_mat).strip().lower() == "unavailable":
+            mat_status = "unavailable"
+        pole_mat = None
+
+    return {
+        "track_id": tid,
+        "asset_id": str(asset_code) if asset_code else None,
+        "detection_confidence": det_conf,
+        "predicted_class": pred_cls,
+        "category_label": (
+            "Unavailable"
+            if (pred_cls is None and cls_status == "unavailable")
+            else format_electrical_category(pred_cls)
+        ),
+        "classification_confidence": cls_conf_f,
+        "classification_status": cls_status,
+        "pole_material": pole_mat,
+        "material_label": (
+            "Unavailable"
+            if (pole_mat is None and mat_status == "unavailable")
+            else format_material_label(pole_mat)
+        ),
+        "material_confidence": mat_conf_f,
+        "material_status": mat_status,
+        "material_mapping_verified": bool(mat_verified),
+        "review_required": review_required,
+        "is_finalized": bool(is_finalized),
+        "color_bgr": resolve_category_color_bgr(pred_cls),
+    }
+
+
+def build_pole_annotation_lines(
+    info: dict[str, Any],
+    layers: dict[str, bool] | None = None,
+) -> list[str]:
+    """Build multi-line annotation text for a pole from resolved fields."""
+    show_ids = True if layers is None else bool(layers.get("ids", True))
+    show_det = True if layers is None else bool(layers.get("detection_confidence", True))
+    show_elec = True if layers is None else bool(layers.get("electrical", True))
+    show_mat = True if layers is None else bool(layers.get("material", True))
+
+    tid = info.get("track_id")
+    asset_id = info.get("asset_id")
+    det_conf = info.get("detection_confidence")
+
+    header_parts: list[str] = []
+    if show_ids:
+        if info.get("is_finalized") and asset_id:
+            if tid is not None:
+                header_parts.append(f"{asset_id} (T{int(tid):03d})")
+            else:
+                header_parts.append(str(asset_id))
+        elif tid is not None:
+            header_parts.append(f"Pole #{int(tid):03d}")
+        elif asset_id:
+            header_parts.append(str(asset_id))
+        else:
+            header_parts.append("Pole")
+    if show_det and det_conf is not None:
+        header_parts.append(f"Det: {float(det_conf) * 100.0:.1f}%")
+
+    lines: list[str] = []
+    if header_parts:
+        lines.append(" | ".join(header_parts))
+
+    if show_elec:
+        cat = str(info.get("category_label") or "Pending")
+        cls_conf = info.get("classification_confidence")
+        cls_status = str(info.get("classification_status") or "")
+        review_flag = bool(info.get("review_required"))
+        if info.get("predicted_class"):
+            txt = f"Category: {cat}"
+            if cls_conf is not None:
+                txt += f" | {float(cls_conf) * 100.0:.1f}%"
+            if review_flag or cls_status == "needs_review":
+                txt += " (Needs Review)"
+            lines.append(txt)
+        elif cls_status in {"unavailable", "error"}:
+            lines.append("Category: Unavailable")
+        elif cls_status == "needs_review" or review_flag:
+            lines.append("Category: Needs Review")
+        else:
+            lines.append("Category: Pending")
+
+    if show_mat:
+        mat = str(info.get("material_label") or "Pending")
+        mat_conf = info.get("material_confidence")
+        mat_status = str(info.get("material_status") or "")
+        mat_verified = bool(info.get("material_mapping_verified", True))
+        if info.get("pole_material"):
+            txt = f"Material: {mat}"
+            if mat_conf is not None:
+                txt += f" | {float(mat_conf) * 100.0:.1f}%"
+            if not mat_verified or mat_status == "unverified":
+                txt += " (Unverified)"
+            lines.append(txt)
+        elif mat_status == "unavailable":
+            lines.append("Material: Unavailable")
+        elif mat_status == "needs_review":
+            lines.append("Material: Needs Review")
+        else:
+            lines.append("Material: Pending")
+
+    return lines
+
+
+def _rect_intersection_area(a: tuple[int, int, int, int], b: tuple[int, int, int, int]) -> int:
+    ix1 = max(a[0], b[0])
+    iy1 = max(a[1], b[1])
+    ix2 = min(a[2], b[2])
+    iy2 = min(a[3], b[3])
+    if ix2 <= ix1 or iy2 <= iy1:
+        return 0
+    return (ix2 - ix1) * (iy2 - iy1)
+
+
+def _choose_non_overlapping_label_rect(
+    box: tuple[int, int, int, int],
+    card_w: int,
+    card_h: int,
+    bounds: tuple[int, int, int, int],
+    occupied: list[tuple[int, int, int, int]],
+) -> tuple[int, int, int, int]:
+    """Select the cleanest clamped rectangle for a multi-line label without overlapping siblings."""
+    x1, y1, x2, y2 = box
+    bx1, by1, bx2, by2 = bounds
+    max_w = max(20, bx2 - bx1)
+    max_h = max(20, by2 - by1)
+    cw = min(card_w, max_w)
+    ch = min(card_h, max_h)
+
+    gap = 6
+    candidates: list[tuple[int, int]] = [
+        (x1, y1 - ch - gap),         # above box
+        (x1, y2 + gap),              # below box
+        (x1 + 4, y1 + 4),            # top inside box
+        (x2 + gap, y1),              # right of box
+        (x1 - cw - gap, y1),         # left of box
+        (x1, y1 - (ch + gap) * 2),   # stacked higher above
+        (x1, y2 + gap + ch + gap),   # stacked lower below
+        (x2 + gap, y1 + ch + gap),
+        (x1 - cw - gap, y1 + ch + gap),
+    ]
+
+    best_rect: tuple[int, int, int, int] | None = None
+    best_overlap = 1 << 60
+    for cx, cy in candidates:
+        rx1 = max(bx1, min(bx2 - cw, int(cx)))
+        ry1 = max(by1, min(by2 - ch, int(cy)))
+        rect = (rx1, ry1, rx1 + cw, ry1 + ch)
+        overlap = sum(_rect_intersection_area(rect, occ) for occ in occupied)
+        if overlap == 0:
+            return rect
+        if overlap < best_overlap:
+            best_overlap = overlap
+            best_rect = rect
+
+    assert best_rect is not None
+    return best_rect
 
 
 def resolve_output_dimensions(
@@ -101,13 +400,16 @@ def render_annotated_frame(
     source_clip_index: int,
     playback_timestamp: str,
     pts_ms: float,
-    model_label: str = "RT-DETR-X",
+    model_label: str = "RT-DETR + ConvNeXt-Tiny + ConvNeXtV2-L",
     sampling_label: str = "SAMPLED INFERENCE",
     is_interpolated_overlay: bool = False,
     track_to_asset: dict[int, dict[str, Any]] | None = None,
     active_tracks_count: int | None = None,
+    is_finalized: bool = False,
+    annotation_layers: dict[str, bool] | None = None,
+    resolved_out: list[dict[str, Any]] | None = None,
 ) -> np.ndarray:
-    """Render bounding boxes, confidence, track/asset IDs, and HUD onto an isolated resized frame copy."""
+    """Render unified multi-model bounding boxes, multi-line labels, and HUD onto an isolated resized frame copy."""
     orig_h, orig_w = frame_bgr.shape[:2]
     if orig_w == out_w and orig_h == out_h:
         canvas = frame_bgr.copy()
@@ -119,34 +421,38 @@ def render_annotated_frame(
     sy = out_h / float(max(1, orig_h))
 
     # Top & bottom translucent HUD bars
-    hud_h = max(28, int(round(out_h * 0.045)))
+    hud_h = max(30, int(round(out_h * 0.048)))
     overlay = canvas.copy()
     cv2.rectangle(overlay, (0, 0), (out_w, hud_h), (15, 23, 42), -1)
     cv2.rectangle(overlay, (0, out_h - hud_h), (out_w, out_h), (15, 23, 42), -1)
-    cv2.addWeighted(overlay, 0.72, canvas, 0.28, 0.0, canvas)
+    cv2.addWeighted(overlay, 0.76, canvas, 0.24, 0.0, canvas)
 
     font = cv2.FONT_HERSHEY_SIMPLEX
-    font_scale = max(0.42, min(0.65, out_w / 1920.0 * 0.75))
+    font_scale = max(0.42, min(0.68, out_w / 1920.0 * 0.72))
     thickness = 1 if out_w < 1000 else 2
 
-    mode_text = (
-        f"TRACKED OVERLAY (INTERPOLATED) | {sampling_label}"
-        if is_interpolated_overlay
-        else f"SAMPLED INFERENCE (MODEL OUTPUT) | {sampling_label}"
-    )
-    mode_color = (56, 189, 248) if is_interpolated_overlay else (74, 222, 128)
+    if is_finalized:
+        mode_text = f"FINALIZED MULTI-MODEL VIDEO | {sampling_label}"
+        mode_color = (74, 222, 128)
+    elif is_interpolated_overlay:
+        mode_text = f"LIVE TRACKED OVERLAY (PRELIMINARY) | {sampling_label}"
+        mode_color = (56, 189, 248)
+    else:
+        mode_text = f"LIVE INFERENCE (PRELIMINARY) | {sampling_label}"
+        mode_color = (56, 189, 248)
+
     cv2.putText(canvas, mode_text, (10, int(hud_h * 0.68)), font, font_scale, mode_color, thickness, cv2.LINE_AA)
 
     model_txt = f"{model_label}"
-    (mw, _), _ = cv2.getTextSize(model_txt, font, font_scale, thickness)
+    (mw, _), _ = cv2.getTextSize(model_txt, font, font_scale * 0.9, 1)
     cv2.putText(
         canvas,
         model_txt,
         (max(10, out_w - mw - 12), int(hud_h * 0.68)),
         font,
-        font_scale,
+        font_scale * 0.9,
         (226, 232, 240),
-        thickness,
+        1,
         cv2.LINE_AA,
     )
 
@@ -159,27 +465,32 @@ def render_annotated_frame(
         bottom_left,
         (10, out_h - int(hud_h * 0.3)),
         font,
-        font_scale,
+        font_scale * 0.92,
         (248, 250, 252),
-        thickness,
+        1,
         cv2.LINE_AA,
     )
 
     tr_txt = f" | Tracks: {active_tracks_count}" if active_tracks_count is not None else ""
     bottom_right = f"Detections: {len(detections)}{tr_txt}"
-    (rw, _), _ = cv2.getTextSize(bottom_right, font, font_scale, thickness)
+    (rw, _), _ = cv2.getTextSize(bottom_right, font, font_scale * 0.92, 1)
     cv2.putText(
         canvas,
         bottom_right,
         (max(10, out_w - rw - 12), out_h - int(hud_h * 0.3)),
         font,
-        font_scale,
+        font_scale * 0.92,
         (248, 250, 252),
-        thickness,
+        1,
         cv2.LINE_AA,
     )
 
-    # Draw bounding boxes and labels
+    show_boxes = True if annotation_layers is None else bool(annotation_layers.get("boxes", True))
+    lbl_scale = max(0.38, min(0.58, out_w / 1280.0 * 0.44))
+    lbl_thick = 1
+
+    # Prepare scaled items sorted deterministically top-to-bottom then left-to-right for clean non-overlapping stacking
+    prepared: list[tuple[int, int, int, int, dict[str, Any], dict[str, Any]]] = []
     for det in detections:
         bbox = det.get("bounding_box") or []
         if len(bbox) != 4:
@@ -188,45 +499,102 @@ def render_annotated_frame(
         y1 = max(0, min(out_h - 2, int(round(float(bbox[1]) * sy))))
         x2 = max(x1 + 1, min(out_w - 1, int(round(float(bbox[2]) * sx))))
         y2 = max(y1 + 1, min(out_h - 1, int(round(float(bbox[3]) * sy))))
+        info = resolve_pole_annotation_fields(det, track_to_asset=track_to_asset, is_finalized=is_finalized)
+        prepared.append((y1, x1, x2, y2, det, info))
 
-        tid = det.get("track_id")
-        asset_info = (track_to_asset or {}).get(int(tid)) if tid is not None else None
-        asset_code = det.get("asset_id") or (asset_info.get("asset_code") if asset_info else None)
-        pred_cls = det.get("predicted_class") or (asset_info.get("predicted_class") if asset_info else None)
-        pole_mat = det.get("pole_material") or (asset_info.get("pole_material") if asset_info else None)
-        conf = float(det.get("detection_confidence") or 0.0)
-        det_cls = str(det.get("detected_class") or "pole")
+    prepared.sort(key=lambda item: (item[0], item[1]))
+    occupied_rects: list[tuple[int, int, int, int]] = []
+    safe_bounds = (4, hud_h + 4, out_w - 4, out_h - hud_h - 4)
 
-        color = CLASS_COLORS_BGR.get(str(pred_cls or det_cls), (34, 197, 94))
+    for y1, x1, x2, y2, det, info in prepared:
+        color = info["color_bgr"]
         box_thick = 2 if out_w <= 1280 else 3
         if is_interpolated_overlay:
-            # Dashed/lighter look for interpolated boxes via thinner outline
             box_thick = 1
-        cv2.rectangle(canvas, (x1, y1), (x2, y2), color, box_thick)
+        if show_boxes:
+            cv2.rectangle(canvas, (x1, y1), (x2, y2), color, box_thick)
+            # Reserve interior top corner lightly only via occupied label tracking
+        lines = build_pole_annotation_lines(info, layers=annotation_layers)
+        if resolved_out is not None:
+            resolved_out.append({
+                "bbox_out": [x1, y1, x2, y2],
+                "bbox_norm": [
+                    round(x1 / float(max(1, out_w)), 5),
+                    round(y1 / float(max(1, out_h)), 5),
+                    round(x2 / float(max(1, out_w)), 5),
+                    round(y2 / float(max(1, out_h)), 5),
+                ],
+                "track_id": info["track_id"],
+                "asset_id": info["asset_id"],
+                "detection_confidence": info["detection_confidence"],
+                "predicted_class": info["predicted_class"],
+                "category_label": info["category_label"],
+                "classification_confidence": info["classification_confidence"],
+                "classification_status": info["classification_status"],
+                "pole_material": info["pole_material"],
+                "material_label": info["material_label"],
+                "material_confidence": info["material_confidence"],
+                "material_status": info["material_status"],
+                "material_mapping_verified": info["material_mapping_verified"],
+                "review_required": info["review_required"],
+                "is_finalized": info["is_finalized"],
+                "lines": lines,
+            })
 
-        parts: list[str] = []
-        if asset_code:
-            parts.append(str(asset_code))
-        if tid is not None:
-            parts.append(f"T{tid}")
-        if pred_cls:
-            parts.append(str(pred_cls).upper())
-        else:
-            parts.append(det_cls)
-        if pole_mat:
-            parts.append(str(pole_mat).upper())
-        parts.append(f"{conf:.2f}")
-        label = " | ".join(parts)
+        if not lines:
+            continue
 
-        lbl_scale = max(0.38, font_scale * 0.9)
-        (tw, th), baseline = cv2.getTextSize(label, font, lbl_scale, 1)
-        ty = max(hud_h + th + 8, y1 - 4)
-        bg_y1 = max(0, ty - th - 6)
-        bg_y2 = min(out_h - hud_h, ty + baseline + 2)
-        bg_x2 = min(out_w, x1 + tw + 10)
-        cv2.rectangle(canvas, (x1, bg_y1), (bg_x2, bg_y2), (15, 23, 42), -1)
-        cv2.rectangle(canvas, (x1, bg_y1), (bg_x2, bg_y2), color, 1)
-        cv2.putText(canvas, label, (x1 + 5, bg_y2 - 4), font, lbl_scale, (255, 255, 255), 1, cv2.LINE_AA)
+        line_heights: list[int] = []
+        max_line_w = 0
+        for line in lines:
+            (tw, th), _ = cv2.getTextSize(line, font, lbl_scale, lbl_thick)
+            max_line_w = max(max_line_w, tw)
+            line_heights.append(th)
+
+        line_gap = max(4, int(round(lbl_scale * 11)))
+        pad_x = 8
+        pad_y = 6
+        card_w = max_line_w + pad_x * 2 + 4
+        card_h = sum(line_heights) + line_gap * max(0, len(lines) - 1) + pad_y * 2
+
+        rx1, ry1, rx2, ry2 = _choose_non_overlapping_label_rect(
+            (x1, y1, x2, y2),
+            card_w=card_w,
+            card_h=card_h,
+            bounds=safe_bounds,
+            occupied=occupied_rects,
+        )
+        occupied_rects.append((rx1, ry1, rx2, ry2))
+
+        card_roi = canvas[ry1:ry2, rx1:rx2]
+        if card_roi.size > 0:
+            bg_block = np.full_like(card_roi, (15, 23, 42))
+            cv2.addWeighted(bg_block, 0.84, card_roi, 0.16, 0.0, card_roi)
+        cv2.rectangle(canvas, (rx1, ry1), (rx2, ry2), color, 1)
+        # Left category color accent strip for instant readability
+        accent_x2 = min(rx2, rx1 + 3)
+        cv2.rectangle(canvas, (rx1, ry1), (accent_x2, ry2), color, -1)
+
+        cursor_y = ry1 + pad_y
+        for idx_l, (line, th) in enumerate(zip(lines, line_heights)):
+            cursor_y += th
+            if cursor_y <= ry2 - 2:
+                txt_color = (255, 255, 255) if idx_l == 0 else (226, 232, 240)
+                if "Unavailable" in line or "Pending" in line:
+                    txt_color = (203, 213, 225)
+                elif "Unverified" in line or "Needs Review" in line:
+                    txt_color = (147, 197, 253)
+                cv2.putText(
+                    canvas,
+                    line,
+                    (rx1 + pad_x + 2, cursor_y),
+                    font,
+                    lbl_scale,
+                    txt_color,
+                    lbl_thick,
+                    cv2.LINE_AA,
+                )
+            cursor_y += line_gap
 
     return canvas
 
@@ -338,11 +706,15 @@ class ProgressiveAnnotatedVideoWriter:
         preserves_source_duration: bool = True,
         sampling_mode: str = "fixed_fps",
         sampling_label: str = "2.0 FPS",
-        model_label: str = "RT-DETR-X",
+        model_label: str = "RT-DETR + ConvNeXt-Tiny + ConvNeXtV2-L",
         resolution_preset: str = "720p",
         segment_size_frames: int = 20,
         ffmpeg_path: str | None = None,
         ffprobe_path: str | None = None,
+        is_finalized: bool = False,
+        model_statuses: dict[str, Any] | None = None,
+        performance_metrics: dict[str, Any] | None = None,
+        overlays_path: Path | None = None,
     ) -> None:
         self.survey_run_id = survey_run_id
         self.segments_dir = Path(segments_dir)
@@ -350,6 +722,7 @@ class ProgressiveAnnotatedVideoWriter:
         self.partial_path = self.segments_dir / "partial_annotated_inference.mp4"
         self.manifest_path = self.segments_dir / "segments_manifest.json"
         self.meta_path = self.output_path.parent / "annotated_inference_meta.json"
+        self.overlays_path = Path(overlays_path) if overlays_path is not None else (self.output_path.parent / "annotated_inference_overlays.json")
 
         self.out_w = int(out_w)
         self.out_h = int(out_h)
@@ -364,6 +737,9 @@ class ProgressiveAnnotatedVideoWriter:
         self.segment_size_frames = max(5, int(segment_size_frames))
         self.ffmpeg_bin = ffmpeg_path or settings.ffmpeg_path
         self.ffprobe_bin = ffprobe_path or settings.ffprobe_path
+        self.is_finalized = bool(is_finalized)
+        self.model_statuses = dict(model_statuses) if model_statuses else {}
+        self.performance_metrics = dict(performance_metrics) if performance_metrics else {}
 
         self.segments_dir.mkdir(parents=True, exist_ok=True)
         self.output_path.parent.mkdir(parents=True, exist_ok=True)
@@ -380,6 +756,7 @@ class ProgressiveAnnotatedVideoWriter:
         self._current_end_ts: str | None = None
 
         self.finalized_segments: list[dict[str, Any]] = []
+        self._overlay_frames: list[dict[str, Any]] = []
         self.total_frames_written: int = 0
         self.total_encoding_seconds: float = 0.0
         self.status: str = "recording"
@@ -457,6 +834,7 @@ class ProgressiveAnnotatedVideoWriter:
     ) -> None:
         """Render and write a single annotated frame into the active progressive MP4 segment."""
         t0 = time.perf_counter()
+        resolved_items: list[dict[str, Any]] = []
         annotated = render_annotated_frame(
             frame_bgr=frame_bgr,
             detections=detections,
@@ -472,6 +850,8 @@ class ProgressiveAnnotatedVideoWriter:
             is_interpolated_overlay=is_interpolated_overlay,
             track_to_asset=track_to_asset,
             active_tracks_count=active_tracks_count,
+            is_finalized=self.is_finalized,
+            resolved_out=resolved_items,
         )
         raw_bytes = np.ascontiguousarray(annotated, dtype=np.uint8).tobytes()
 
@@ -497,6 +877,22 @@ class ProgressiveAnnotatedVideoWriter:
                 self.error_message = f"FFmpeg stdin pipe broken: {err_txt or exc}"
                 self._cleanup_current_tmp()
                 raise RuntimeError(self.error_message) from exc
+
+            frame_slot_sec = float(self.frame_repeat) / max(1.0, float(self.encoder_fps))
+            vid_start_s = round(self.total_frames_written * frame_slot_sec, 4)
+            vid_end_s = round((self.total_frames_written + 1) * frame_slot_sec, 4)
+            self._overlay_frames.append({
+                "sampled_index": self.total_frames_written,
+                "global_frame_index": int(global_frame_index),
+                "source_frame_index": int(source_frame_index),
+                "source_clip_index": int(source_clip_index),
+                "playback_timestamp": playback_timestamp,
+                "pts_ms": round(float(pts_ms), 2),
+                "video_start_seconds": vid_start_s,
+                "video_end_seconds": vid_end_s,
+                "is_interpolated_overlay": bool(is_interpolated_overlay),
+                "detections": resolved_items,
+            })
 
             self._current_seg_frames += 1
             self.total_frames_written += 1
@@ -645,10 +1041,21 @@ class ProgressiveAnnotatedVideoWriter:
             "sampled_frames_written": self.total_frames_written,
         }
 
-    def finalize(self) -> dict[str, Any]:
-        """Flush final segment, concatenate losslessly into annotated_inference.mp4, and FFprobe-verify."""
+    def finalize(
+        self,
+        *,
+        write_meta: bool = True,
+        performance_metrics: dict[str, Any] | None = None,
+        model_statuses: dict[str, Any] | None = None,
+    ) -> dict[str, Any]:
+        """Flush final segment, concatenate safely via staging file, and FFprobe-verify without risking prior valid exports."""
         t0 = time.perf_counter()
         self.flush_segment()
+
+        if performance_metrics is not None:
+            self.performance_metrics = dict(performance_metrics)
+        if model_statuses is not None:
+            self.model_statuses = dict(model_statuses)
 
         seg_paths = [
             Path(s["file_path"])
@@ -661,20 +1068,48 @@ class ProgressiveAnnotatedVideoWriter:
             self._write_manifest()
             raise RuntimeError(self.error_message)
 
-        _concat_mp4_segments_lossless(seg_paths, self.output_path, ffmpeg_path=self.ffmpeg_bin)
-        ok, meta, err = validate_mp4_with_ffprobe(self.output_path, ffprobe_path=self.ffprobe_bin)
-        if not ok or meta is None:
-            self.status = "failed"
-            self.error_message = f"Final annotated video invalid: {err}"
-            self.output_path.unlink(missing_ok=True)
-            self._write_manifest()
-            raise RuntimeError(self.error_message)
+        staged_output = self.output_path.with_name(f".{self.output_path.stem}.staging.mp4")
+        staged_output.unlink(missing_ok=True)
+        try:
+            _concat_mp4_segments_lossless(seg_paths, staged_output, ffmpeg_path=self.ffmpeg_bin)
+            ok, meta, err = validate_mp4_with_ffprobe(staged_output, ffprobe_path=self.ffprobe_bin)
+            if not ok or meta is None:
+                self.status = "failed"
+                self.error_message = f"Final annotated video invalid: {err}"
+                staged_output.unlink(missing_ok=True)
+                self._write_manifest()
+                raise RuntimeError(self.error_message)
+            os.replace(staged_output, self.output_path)
+        except Exception:
+            staged_output.unlink(missing_ok=True)
+            raise
 
         self.total_encoding_seconds += time.perf_counter() - t0
         self.status = "completed"
+        overlays_payload = {
+            "survey_run_id": self.survey_run_id,
+            "is_finalized": self.is_finalized,
+            "width": self.out_w,
+            "height": self.out_h,
+            "encoder_fps": self.encoder_fps,
+            "preserves_source_duration": self.preserves_source_duration,
+            "duration_seconds": round(float(meta.duration_seconds or 0.0), 3),
+            "category_color_legend": CATEGORY_COLOR_LEGEND,
+            "model_statuses": self.model_statuses,
+            "frames": self._overlay_frames,
+        }
+        tmp_ov = self.overlays_path.with_suffix(".json.tmp")
+        tmp_ov.write_text(json.dumps(overlays_payload), encoding="utf-8")
+        os.replace(tmp_ov, self.overlays_path)
+
+        perf_block = dict(self.performance_metrics)
+        perf_block["rendering_seconds"] = round(self.total_encoding_seconds, 4)
+
         metadata = {
             "survey_run_id": self.survey_run_id,
             "status": "completed",
+            "is_finalized": self.is_finalized,
+            "stage": "finalized" if self.is_finalized else "live_preliminary",
             "file_path": str(self.output_path),
             "file_size_bytes": self.output_path.stat().st_size,
             "duration_seconds": round(float(meta.duration_seconds or 0.0), 3),
@@ -691,11 +1126,22 @@ class ProgressiveAnnotatedVideoWriter:
             "encoder_fps": self.encoder_fps,
             "preserves_source_duration": self.preserves_source_duration,
             "model_label": self.model_label,
+            "model_statuses": self.model_statuses,
+            "category_color_legend": CATEGORY_COLOR_LEGEND,
+            "overlays_path": str(self.overlays_path),
+            "performance_metrics": perf_block,
             "segments_count": len(self.finalized_segments),
             "encoding_overhead_seconds": round(self.total_encoding_seconds, 4),
-            "note": "Contains only actual model-processed sampled frames; unsampled frames were not inferred.",
+            "note": (
+                "Finalized multi-model annotated video using authoritative track-to-asset predictions over cached detections."
+                if self.is_finalized
+                else "Live preliminary sampled-inference video; final asset IDs and multi-observation consensus apply after classification."
+            ),
         }
-        self.meta_path.write_text(json.dumps(metadata, indent=2), encoding="utf-8")
+        if write_meta:
+            tmp_meta = self.meta_path.with_suffix(".json.tmp")
+            tmp_meta.write_text(json.dumps(metadata, indent=2), encoding="utf-8")
+            os.replace(tmp_meta, self.meta_path)
         self._write_manifest()
         return metadata
 
@@ -703,6 +1149,7 @@ class ProgressiveAnnotatedVideoWriter:
         payload = {
             "survey_run_id": self.survey_run_id,
             "status": self.status,
+            "is_finalized": self.is_finalized,
             "output_mode": "sampled_inference",
             "sampling_mode": self.sampling_mode,
             "sampling_label": self.sampling_label,
@@ -712,6 +1159,7 @@ class ProgressiveAnnotatedVideoWriter:
             "resolution": f"{self.out_w}x{self.out_h}",
             "resolution_preset": self.resolution_preset,
             "model_label": self.model_label,
+            "model_statuses": self.model_statuses,
             "total_frames_written": self.total_frames_written,
             "finalized_segments_count": len(self.finalized_segments),
             "total_duration_seconds": round(
@@ -843,6 +1291,10 @@ def reconstruct_annotated_video_from_artifacts(
     sampling_mode: str | None = None,
     target_sampling_fps: float | None = None,
     sample_interval: int | None = None,
+    is_finalized: bool = True,
+    model_statuses: dict[str, Any] | None = None,
+    performance_metrics: dict[str, Any] | None = None,
+    cancel_check: Any = None,
 ) -> dict[str, Any]:
     """
     Reconstruct annotated_inference.mp4 from existing persisted detections, tracks,
@@ -996,28 +1448,21 @@ def reconstruct_annotated_video_from_artifacts(
 
     out_w, out_h = resolve_output_dimensions(orig_w, orig_h, resolution_preset)
 
-    seg_dir = proc_dir / "annotated_segments"
-    if seg_dir.is_dir():
-        for old_seg in seg_dir.glob("segment_*.mp4"):
-            try:
-                old_seg.unlink()
-            except OSError:
-                pass
-        old_partial = seg_dir / "partial_annotated_inference.mp4"
-        if old_partial.exists():
-            try:
-                old_partial.unlink()
-            except OSError:
-                pass
+    final_seg_dir = proc_dir / "annotated_segments"
+    seg_staging_dir = proc_dir / "annotated_segments_staging"
+    if seg_staging_dir.exists():
+        shutil.rmtree(seg_staging_dir, ignore_errors=True)
+    seg_staging_dir.mkdir(parents=True, exist_ok=True)
 
     seg_frames = int(
         segment_size_frames
         if segment_size_frames is not None
         else (eff_cfg.get("annotated_video_segment_frames") or 20)
     )
+    eff_model_statuses = dict(model_statuses or rep_data.get("model_statuses") or {})
     writer = ProgressiveAnnotatedVideoWriter(
         survey_run_id=survey_run_id,
-        segments_dir=seg_dir,
+        segments_dir=seg_staging_dir,
         output_path=out_dir / "annotated_inference.mp4",
         out_w=out_w,
         out_h=out_h,
@@ -1027,98 +1472,73 @@ def reconstruct_annotated_video_from_artifacts(
         preserves_source_duration=timing["preserves_source_duration"],
         sampling_mode=eff_sampling_mode,
         sampling_label=resolved_sampling_label,
-        model_label=f"RT-DETR-X (@ {imgsz}px, Reconstructed)",
+        model_label=(
+            f"RT-DETR (@ {imgsz}px) + ConvNeXt-Tiny + ConvNeXtV2-L"
+            if is_finalized
+            else f"RT-DETR-X (@ {imgsz}px, Reconstructed)"
+        ),
         resolution_preset=resolution_preset,
         segment_size_frames=seg_frames,
+        is_finalized=is_finalized,
+        model_statuses=eff_model_statuses,
+        performance_metrics=performance_metrics,
     )
 
-    for plan in session_plans:
-        sess = plan["sess"]
-        sid = plan["sid"]
-        dets_by_frame = plan["dets_by_frame"]
-        fmap_records = plan["fmap_records"]
-        fmap_by_idx = plan["fmap_by_idx"]
-        sampled_set = plan["sampled_set"]
+    try:
+        for plan in session_plans:
+            if cancel_check is not None and cancel_check():
+                raise InterruptedError("Final annotated video rendering cancelled.")
+            sess = plan["sess"]
+            sid = plan["sid"]
+            dets_by_frame = plan["dets_by_frame"]
+            fmap_records = plan["fmap_records"]
+            fmap_by_idx = plan["fmap_by_idx"]
+            sampled_set = plan["sampled_set"]
 
-        def _seek_and_read(cap_obj: cv2.VideoCapture, cur_pos: int, target_pos: int) -> tuple[np.ndarray | None, int]:
-            if target_pos > cur_pos + 15:
-                cap_obj.set(cv2.CAP_PROP_POS_FRAMES, float(target_pos))
-                cur_pos = target_pos
-            while cur_pos < target_pos:
-                if not cap_obj.grab():
+            def _seek_and_read(cap_obj: cv2.VideoCapture, cur_pos: int, target_pos: int) -> tuple[np.ndarray | None, int]:
+                if target_pos > cur_pos + 15:
+                    cap_obj.set(cv2.CAP_PROP_POS_FRAMES, float(target_pos))
+                    cur_pos = target_pos
+                while cur_pos < target_pos:
+                    if not cap_obj.grab():
+                        return None, cur_pos
+                    cur_pos += 1
+                ok_read, frm = cap_obj.read()
+                if not ok_read or frm is None:
                     return None, cur_pos
-                cur_pos += 1
-            ok_read, frm = cap_obj.read()
-            if not ok_read or frm is None:
-                return None, cur_pos
-            return frm, target_pos + 1
+                return frm, target_pos + 1
 
-        ev_dir = det_dir / f"{sid}_evidence"
-        merged_mp4 = sessions_dir / sid / "video" / "merged_video.mp4"
+            ev_dir = det_dir / f"{sid}_evidence"
+            merged_mp4 = sessions_dir / sid / "video" / "merged_video.mp4"
 
-        def _try_load_evidence(g_idx: int) -> np.ndarray | None:
-            ev_p = ev_dir / f"frame_{g_idx:07d}.jpg"
-            if ev_p.is_file():
-                img = cv2.imread(str(ev_p))
-                if img is not None and img.size > 0:
-                    return img
-            return None
+            def _try_load_evidence(g_idx: int) -> np.ndarray | None:
+                ev_p = ev_dir / f"frame_{g_idx:07d}.jpg"
+                if ev_p.is_file():
+                    img = cv2.imread(str(ev_p))
+                    if img is not None and img.size > 0:
+                        return img
+                return None
 
-        if merged_mp4.is_file():
-            cap: cv2.VideoCapture | None = None
-            try:
-                cur_idx = 0
-                for g_idx in sorted(sampled_set):
-                    frec = fmap_by_idx.get(g_idx, {})
-                    frame = _try_load_evidence(g_idx)
-                    if frame is None:
-                        if cap is None:
-                            cap = cv2.VideoCapture(str(merged_mp4))
-                        frame, cur_idx = _seek_and_read(cap, cur_idx, g_idx)
-                        if frame is None:
-                            break
-                    writer.write_frame(
-                        frame_bgr=frame,
-                        detections=dets_by_frame.get(g_idx, []),
-                        global_frame_index=g_idx,
-                        source_frame_index=int(frec.get("source_frame_index", g_idx)),
-                        source_clip_index=int(frec.get("source_clip_index", 1)),
-                        playback_timestamp=str(frec.get("global_playback_timestamp", "00:00:00.000")),
-                        pts_ms=float(frec.get("global_pts_ms", 0.0)),
-                        track_to_asset=track_to_asset,
-                    )
-            finally:
-                if cap is not None:
-                    cap.release()
-        else:
-            # Read chronologically from evidence frames or source clips
-            by_clip: dict[str, list[dict]] = {}
-            for r in fmap_records:
-                if int(r["global_frame_index"]) in sampled_set:
-                    by_clip.setdefault(str(Path(r["source_video"]).resolve()), []).append(r)
-            for clip in sess.get("clips") or []:
-                vp = str(Path(clip["video_path"]).resolve())
-                clip_targets = {int(r["source_frame_index"]): r for r in by_clip.get(vp, [])}
-                if not clip_targets:
-                    continue
-                cap = None
+            if merged_mp4.is_file():
+                cap: cv2.VideoCapture | None = None
                 try:
-                    cur_sf = 0
-                    for sf in sorted(clip_targets.keys()):
-                        frec = clip_targets[sf]
-                        g_idx = int(frec["global_frame_index"])
+                    cur_idx = 0
+                    for g_idx in sorted(sampled_set):
+                        if cancel_check is not None and cancel_check():
+                            raise InterruptedError("Final annotated video rendering cancelled.")
+                        frec = fmap_by_idx.get(g_idx, {})
                         frame = _try_load_evidence(g_idx)
                         if frame is None:
                             if cap is None:
-                                cap = cv2.VideoCapture(vp)
-                            frame, cur_sf = _seek_and_read(cap, cur_sf, sf)
+                                cap = cv2.VideoCapture(str(merged_mp4))
+                            frame, cur_idx = _seek_and_read(cap, cur_idx, g_idx)
                             if frame is None:
                                 break
                         writer.write_frame(
                             frame_bgr=frame,
                             detections=dets_by_frame.get(g_idx, []),
                             global_frame_index=g_idx,
-                            source_frame_index=sf,
+                            source_frame_index=int(frec.get("source_frame_index", g_idx)),
                             source_clip_index=int(frec.get("source_clip_index", 1)),
                             playback_timestamp=str(frec.get("global_playback_timestamp", "00:00:00.000")),
                             pts_ms=float(frec.get("global_pts_ms", 0.0)),
@@ -1127,5 +1547,67 @@ def reconstruct_annotated_video_from_artifacts(
                 finally:
                     if cap is not None:
                         cap.release()
+            else:
+                # Read chronologically from evidence frames or source clips
+                by_clip: dict[str, list[dict]] = {}
+                for r in fmap_records:
+                    if int(r["global_frame_index"]) in sampled_set:
+                        by_clip.setdefault(str(Path(r["source_video"]).resolve()), []).append(r)
+                for clip in sess.get("clips") or []:
+                    vp = str(Path(clip["video_path"]).resolve())
+                    clip_targets = {int(r["source_frame_index"]): r for r in by_clip.get(vp, [])}
+                    if not clip_targets:
+                        continue
+                    cap = None
+                    try:
+                        cur_sf = 0
+                        for sf in sorted(clip_targets.keys()):
+                            if cancel_check is not None and cancel_check():
+                                raise InterruptedError("Final annotated video rendering cancelled.")
+                            frec = clip_targets[sf]
+                            g_idx = int(frec["global_frame_index"])
+                            frame = _try_load_evidence(g_idx)
+                            if frame is None:
+                                if cap is None:
+                                    cap = cv2.VideoCapture(vp)
+                                frame, cur_sf = _seek_and_read(cap, cur_sf, sf)
+                                if frame is None:
+                                    break
+                            writer.write_frame(
+                                frame_bgr=frame,
+                                detections=dets_by_frame.get(g_idx, []),
+                                global_frame_index=g_idx,
+                                source_frame_index=sf,
+                                source_clip_index=int(frec.get("source_clip_index", 1)),
+                                playback_timestamp=str(frec.get("global_playback_timestamp", "00:00:00.000")),
+                                pts_ms=float(frec.get("global_pts_ms", 0.0)),
+                                track_to_asset=track_to_asset,
+                            )
+                    finally:
+                        if cap is not None:
+                            cap.release()
 
-    return writer.finalize()
+        meta = writer.finalize(performance_metrics=performance_metrics, model_statuses=eff_model_statuses)
+        # Swap staging segments into final_seg_dir only after FFprobe validation succeeds
+        if final_seg_dir.exists():
+            shutil.rmtree(final_seg_dir, ignore_errors=True)
+        shutil.move(str(seg_staging_dir), str(final_seg_dir))
+        # Update segment file_path references inside segments_manifest.json to final_seg_dir
+        manifest_in_final = final_seg_dir / "segments_manifest.json"
+        if manifest_in_final.is_file():
+            try:
+                man = json.loads(manifest_in_final.read_text(encoding="utf-8"))
+                for seg in man.get("segments") or []:
+                    if seg.get("file_name"):
+                        seg["file_path"] = str(final_seg_dir / seg["file_name"])
+                tmp_m = manifest_in_final.with_suffix(".json.tmp")
+                tmp_m.write_text(json.dumps(man, indent=2), encoding="utf-8")
+                os.replace(tmp_m, manifest_in_final)
+            except Exception:
+                pass
+        return meta
+    except Exception:
+        writer._cleanup_current_tmp()
+        if seg_staging_dir.exists():
+            shutil.rmtree(seg_staging_dir, ignore_errors=True)
+        raise
