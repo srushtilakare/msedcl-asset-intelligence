@@ -1,0 +1,852 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8" />
+<title>MSEDCL Pole Height Measurement Contact Sheet (Priority 02)</title>
+<style>
+  body { font-family: system-ui, -apple-system, Segoe UI, Roboto, sans-serif; margin: 20px; background: #0f172a; color: #e2e8f0; }
+  h1 { font-size: 20px; margin-bottom: 6px; }
+  .notice { background: #1e293b; border: 1px solid #38bdf8; border-radius: 6px; padding: 10px 14px; margin-bottom: 18px; font-size: 13px; }
+  .asset-group { background: #1e293b; border: 1px solid #334155; border-radius: 8px; padding: 14px; margin-bottom: 20px; }
+  .asset-group h2 { margin: 0 0 8px 0; font-size: 16px; color: #f8fafc; }
+  .agg-bar { display: flex; flex-wrap: wrap; gap: 14px; background: #0f172a; border: 1px solid #334155; border-radius: 6px; padding: 8px 12px; margin-bottom: 12px; font-size: 12px; }
+  .obs-grid { display: grid; grid-template-columns: repeat(auto-fit, minmax(360px, 1fr)); gap: 12px; }
+  .obs-card { background: #0f172a; border: 1px solid #334155; border-radius: 6px; overflow: hidden; }
+  .img-box { position: relative; width: 100%; aspect-ratio: 16 / 9; background: #020617; }
+  .img-box img, .img-box svg { position: absolute; inset: 0; width: 100%; height: 100%; object-fit: contain; }
+  .obs-meta { padding: 10px; font-size: 11px; line-height: 1.5; font-family: ui-monospace, monospace; }
+  .tag { background: #334155; padding: 1px 6px; border-radius: 4px; color: #fcd34d; }
+</style>
+</head>
+<body>
+  <h1>MSEDCL Priority 02 — Experimental Pole Height Contact Sheet</h1>
+  <div class="notice">Manual annotations completed: 42. Observations without manual annotations use experimental automatic shaft endpoints (unverified). Ground truth status: <b>PENDING_FIELD_GROUND_TRUTH</b>. Calibration status: <b>approximate_from_35mm_equiv</b>.</div>
+  
+            <section class="asset-group">
+              <h2>ZP Quarter 2 / POLE-0006 (11kv_pole)</h2>
+              <div class="agg-bar">
+                <span><b>Method B Median:</b> 7.274 m (std=0.277 m, accepted=3/3)</span>
+                <span><b>Method C Median:</b> 23.143 m</span>
+                <span><b>Method D (Multi-View):</b> strict=7.984 (valid), relaxed_diag=7.984 m (baseline=32.101 m, angle=32.457°)</span>
+                <span><b>Status:</b> approximate_calibration</span>
+              </div>
+              <div class="obs-grid">
+                <div class="obs-card">
+                  <div class="img-box">
+                    <img src="frames/zp_quarter_2_POLE-0006_gf1199_sf456.png" alt="POLE-0006_obs1_gf1199" />
+                    <svg viewBox="0 0 1920 1080" preserveAspectRatio="xMidYMid meet"><rect x="962.62" y="476.03" width="87.34000000000003" height="268.02" fill="none" stroke="#38bdf8" stroke-width="4" stroke-dasharray="10,6" /><line x1="1015.48" y1="484.15" x2="993.19" y2="736.47" stroke="#facc15" stroke-width="4" /><circle cx="1015.48" cy="484.15" r="8" fill="#22c55e" stroke="#052e16" stroke-width="2" /><circle cx="993.19" cy="736.47" r="8" fill="#ef4444" stroke="#450a0a" stroke-width="2" /></svg>
+                  </div>
+                  <div class="obs-meta">
+                    <div><b>POLE-0006_obs1_gf1199</b> · <span class="tag">manual_annotation</span></div>
+                    <div>Timestamp: 2026-10-20T11:31:32.586 | Drone: DJI M3T</div>
+                    <div>Orient: pitch -62.0°, yaw -76.1° | Alt: 33.886 m</div>
+                    <div>Focal: 51.6mm (dzoom 2.15x) | Calibration: approximate_from_35mm_equiv</div>
+                    <div><b>Method B (Pose+Ground):</b> 7.274 m (±0.43 m) | Skew: 0.1776 m</div>
+                    <div><b>Method C (GPS-Assisted):</b> 25.608 m (±1.464 m) | <b>Method A (Pinhole):</b> 5.058 m</div>
+                    <div>Status: <b>valid_experimental_estimate</b> </div>
+                  </div>
+                </div>
+                
+                <div class="obs-card">
+                  <div class="img-box">
+                    <img src="frames/zp_quarter_2_POLE-0006_gf840_sf97.png" alt="POLE-0006_obs2_gf840" />
+                    <svg viewBox="0 0 1920 1080" preserveAspectRatio="xMidYMid meet"><rect x="995.04" y="299.19" width="32.289999999999964" height="155.86" fill="none" stroke="#38bdf8" stroke-width="4" stroke-dasharray="10,6" /><line x1="1011.77" y1="306.4" x2="1008.86" y2="454.83" stroke="#facc15" stroke-width="4" /><circle cx="1011.77" cy="306.4" r="8" fill="#22c55e" stroke="#052e16" stroke-width="2" /><circle cx="1008.86" cy="454.83" r="8" fill="#ef4444" stroke="#450a0a" stroke-width="2" /></svg>
+                  </div>
+                  <div class="obs-meta">
+                    <div><b>POLE-0006_obs2_gf840</b> · <span class="tag">manual_annotation</span></div>
+                    <div>Timestamp: 2026-10-20T11:31:20.606 | Drone: DJI M3T</div>
+                    <div>Orient: pitch -41.5°, yaw -103.3° | Alt: 34.077 m</div>
+                    <div>Focal: 24.0mm (dzoom 1.0x) | Calibration: approximate_from_35mm_equiv</div>
+                    <div><b>Method B (Pose+Ground):</b> 7.742 m (±0.464 m) | Skew: 0.0844 m</div>
+                    <div><b>Method C (GPS-Assisted):</b> 5.481 m (±0.523 m) | <b>Method A (Pinhole):</b> 3.823 m</div>
+                    <div>Status: <b>valid_experimental_estimate</b> </div>
+                  </div>
+                </div>
+                
+                <div class="obs-card">
+                  <div class="img-box">
+                    <img src="frames/zp_quarter_2_POLE-0006_gf1169_sf426.png" alt="POLE-0006_obs3_gf1169" />
+                    <svg viewBox="0 0 1920 1080" preserveAspectRatio="xMidYMid meet"><rect x="1128.88" y="461.69" width="119.32999999999993" height="325.96" fill="none" stroke="#38bdf8" stroke-width="4" stroke-dasharray="10,6" /><line x1="1204.37" y1="525.46" x2="1159.33" y2="776.23" stroke="#facc15" stroke-width="4" /><circle cx="1204.37" cy="525.46" r="8" fill="#22c55e" stroke="#052e16" stroke-width="2" /><circle cx="1159.33" cy="776.23" r="8" fill="#ef4444" stroke="#450a0a" stroke-width="2" /></svg>
+                  </div>
+                  <div class="obs-meta">
+                    <div><b>POLE-0006_obs3_gf1169</b> · <span class="tag">manual_annotation</span></div>
+                    <div>Timestamp: 2026-10-20T11:31:31.583 | Drone: DJI M3T</div>
+                    <div>Orient: pitch -60.2°, yaw -83.5° | Alt: 33.881 m</div>
+                    <div>Focal: 51.6mm (dzoom 2.15x) | Calibration: approximate_from_35mm_equiv</div>
+                    <div><b>Method B (Pose+Ground):</b> 7.084 m (±0.405 m) | Skew: 0.0653 m</div>
+                    <div><b>Method C (GPS-Assisted):</b> 23.143 m (±1.344 m) | <b>Method A (Pinhole):</b> 5.009 m</div>
+                    <div>Status: <b>valid_experimental_estimate</b> </div>
+                  </div>
+                </div>
+                </div>
+            </section>
+            
+            <section class="asset-group">
+              <h2>ZP Quarter 2 / POLE-0001 (dtc)</h2>
+              <div class="agg-bar">
+                <span><b>Method B Median:</b> 6.137 m (std=0.121 m, accepted=3/3)</span>
+                <span><b>Method C Median:</b> 34.405 m</span>
+                <span><b>Method D (Multi-View):</b> strict=6.483 (valid), relaxed_diag=6.483 m (baseline=11.598 m, angle=15.774°)</span>
+                <span><b>Status:</b> approximate_calibration</span>
+              </div>
+              <div class="obs-grid">
+                <div class="obs-card">
+                  <div class="img-box">
+                    <img src="frames/zp_quarter_2_POLE-0001_gf345_sf345.png" alt="POLE-0001_obs1_gf345" />
+                    <svg viewBox="0 0 1920 1080" preserveAspectRatio="xMidYMid meet"><rect x="912.67" y="401.7" width="113.43999999999994" height="440.79" fill="none" stroke="#38bdf8" stroke-width="4" stroke-dasharray="10,6" /><line x1="970.25" y1="403.42" x2="964.24" y2="838.24" stroke="#facc15" stroke-width="4" /><circle cx="970.25" cy="403.42" r="8" fill="#22c55e" stroke="#052e16" stroke-width="2" /><circle cx="964.24" cy="838.24" r="8" fill="#ef4444" stroke="#450a0a" stroke-width="2" /></svg>
+                  </div>
+                  <div class="obs-meta">
+                    <div><b>POLE-0001_obs1_gf345</b> · <span class="tag">manual_annotation</span></div>
+                    <div>Timestamp: 2026-10-20T11:28:29.454 | Drone: DJI M3T</div>
+                    <div>Orient: pitch -28.5°, yaw -75.2° | Alt: 11.118 m</div>
+                    <div>Focal: 24.0mm (dzoom 1.0x) | Calibration: approximate_from_35mm_equiv</div>
+                    <div><b>Method B (Pose+Ground):</b> 6.137 m (±0.839 m) | Skew: 0.0545 m</div>
+                    <div><b>Method C (GPS-Assisted):</b> 34.435 m (±1.502 m) | <b>Method A (Pinhole):</b> 24.472 m</div>
+                    <div>Status: <b>valid_experimental_estimate</b> </div>
+                  </div>
+                </div>
+                
+                <div class="obs-card">
+                  <div class="img-box">
+                    <img src="frames/zp_quarter_2_POLE-0001_gf135_sf135.png" alt="POLE-0001_obs2_gf135" />
+                    <svg viewBox="0 0 1920 1080" preserveAspectRatio="xMidYMid meet"><rect x="760.42" y="183.62" width="95.72000000000003" height="322.75" fill="none" stroke="#38bdf8" stroke-width="4" stroke-dasharray="10,6" /><line x1="818.7" y1="211.89" x2="838.03" y2="508.15" stroke="#facc15" stroke-width="4" /><circle cx="818.7" cy="211.89" r="8" fill="#22c55e" stroke="#052e16" stroke-width="2" /><circle cx="838.03" cy="508.15" r="8" fill="#ef4444" stroke="#450a0a" stroke-width="2" /></svg>
+                  </div>
+                  <div class="obs-meta">
+                    <div><b>POLE-0001_obs2_gf135</b> · <span class="tag">manual_annotation</span></div>
+                    <div>Timestamp: 2026-10-20T11:28:22.450 | Drone: DJI M3T</div>
+                    <div>Orient: pitch -31.8°, yaw -55.7° | Alt: 13.173 m</div>
+                    <div>Focal: 24.0mm (dzoom 1.0x) | Calibration: approximate_from_35mm_equiv</div>
+                    <div><b>Method B (Pose+Ground):</b> 6.383 m (±0.775 m) | Skew: 0.0238 m</div>
+                    <div><b>Method C (GPS-Assisted):</b> 16.203 m (±0.844 m) | <b>Method A (Pinhole):</b> 13.993 m</div>
+                    <div>Status: <b>valid_experimental_estimate</b> </div>
+                  </div>
+                </div>
+                
+                <div class="obs-card">
+                  <div class="img-box">
+                    <img src="frames/zp_quarter_2_POLE-0001_gf360_sf360.png" alt="POLE-0001_obs3_gf360" />
+                    <svg viewBox="0 0 1920 1080" preserveAspectRatio="xMidYMid meet"><rect x="911.73" y="398.59" width="114.76999999999998" height="445.9800000000001" fill="none" stroke="#38bdf8" stroke-width="4" stroke-dasharray="10,6" /><line x1="972.18" y1="405.49" x2="968.56" y2="839.34" stroke="#facc15" stroke-width="4" /><circle cx="972.18" cy="405.49" r="8" fill="#22c55e" stroke="#052e16" stroke-width="2" /><circle cx="968.56" cy="839.34" r="8" fill="#ef4444" stroke="#450a0a" stroke-width="2" /></svg>
+                  </div>
+                  <div class="obs-meta">
+                    <div><b>POLE-0001_obs3_gf360</b> · <span class="tag">manual_annotation</span></div>
+                    <div>Timestamp: 2026-10-20T11:28:29.958 | Drone: DJI M3T</div>
+                    <div>Orient: pitch -28.5°, yaw -75.2° | Alt: 11.11 m</div>
+                    <div>Focal: 24.0mm (dzoom 1.0x) | Calibration: approximate_from_35mm_equiv</div>
+                    <div><b>Method B (Pose+Ground):</b> 6.117 m (±0.836 m) | Skew: 0.0184 m</div>
+                    <div><b>Method C (GPS-Assisted):</b> 34.405 m (±1.501 m) | <b>Method A (Pinhole):</b> 24.416 m</div>
+                    <div>Status: <b>valid_experimental_estimate</b> </div>
+                  </div>
+                </div>
+                </div>
+            </section>
+            
+            <section class="asset-group">
+              <h2>ZP Quarter 2 / POLE-0015 (33kv_pole)</h2>
+              <div class="agg-bar">
+                <span><b>Method B Median:</b> 6.269 m (std=0.678 m, accepted=3/3)</span>
+                <span><b>Method C Median:</b> 19.584 m</span>
+                <span><b>Method D (Multi-View):</b> strict=6.919 (valid), relaxed_diag=6.919 m (baseline=12.263 m, angle=20.952°)</span>
+                <span><b>Status:</b> approximate_calibration</span>
+              </div>
+              <div class="obs-grid">
+                <div class="obs-card">
+                  <div class="img-box">
+                    <img src="frames/zp_quarter_2_POLE-0015_gf1934_sf165.png" alt="POLE-0015_obs1_gf1934" />
+                    <svg viewBox="0 0 1920 1080" preserveAspectRatio="xMidYMid meet"><rect x="889.86" y="542.97" width="71.64999999999998" height="164.94999999999993" fill="none" stroke="#38bdf8" stroke-width="4" stroke-dasharray="10,6" /><line x1="932.46" y1="549.37" x2="924.45" y2="706.45" stroke="#facc15" stroke-width="4" /><circle cx="932.46" cy="549.37" r="8" fill="#22c55e" stroke="#052e16" stroke-width="2" /><circle cx="924.45" cy="706.45" r="8" fill="#ef4444" stroke="#450a0a" stroke-width="2" /></svg>
+                  </div>
+                  <div class="obs-meta">
+                    <div><b>POLE-0015_obs1_gf1934</b> · <span class="tag">manual_annotation</span></div>
+                    <div>Timestamp: 2026-10-20T11:33:03.662 | Drone: DJI M3T</div>
+                    <div>Orient: pitch -46.5°, yaw -171.7° | Alt: 25.934 m</div>
+                    <div>Focal: 24.0mm (dzoom 1.0x) | Calibration: approximate_from_35mm_equiv</div>
+                    <div><b>Method B (Pose+Ground):</b> 5.95 m (±0.4 m) | Skew: 0.3048 m</div>
+                    <div><b>Method C (GPS-Assisted):</b> 17.801 m (±0.955 m) | <b>Method A (Pinhole):</b> 7.2 m</div>
+                    <div>Status: <b>valid_experimental_estimate</b> </div>
+                  </div>
+                </div>
+                
+                <div class="obs-card">
+                  <div class="img-box">
+                    <img src="frames/zp_quarter_2_POLE-0015_gf2143_sf374.png" alt="POLE-0015_obs2_gf2143" />
+                    <svg viewBox="0 0 1920 1080" preserveAspectRatio="xMidYMid meet"><rect x="837.49" y="405.76" width="60.91999999999996" height="209.38" fill="none" stroke="#38bdf8" stroke-width="4" stroke-dasharray="10,6" /><line x1="864.04" y1="407.62" x2="873.42" y2="612.49" stroke="#facc15" stroke-width="4" /><circle cx="864.04" cy="407.62" r="8" fill="#22c55e" stroke="#052e16" stroke-width="2" /><circle cx="873.42" cy="612.49" r="8" fill="#ef4444" stroke="#450a0a" stroke-width="2" /></svg>
+                  </div>
+                  <div class="obs-meta">
+                    <div><b>POLE-0015_obs2_gf2143</b> · <span class="tag">manual_annotation</span></div>
+                    <div>Timestamp: 2026-10-20T11:33:10.640 | Drone: DJI M3T</div>
+                    <div>Orient: pitch -55.9°, yaw -129.0° | Alt: 25.249 m</div>
+                    <div>Focal: 24.0mm (dzoom 1.0x) | Calibration: approximate_from_35mm_equiv</div>
+                    <div><b>Method B (Pose+Ground):</b> 7.52 m (±0.493 m) | Skew: 0.2645 m</div>
+                    <div><b>Method C (GPS-Assisted):</b> 22.867 m (±1.49 m) | <b>Method A (Pinhole):</b> 7.729 m</div>
+                    <div>Status: <b>valid_experimental_estimate</b> </div>
+                  </div>
+                </div>
+                
+                <div class="obs-card">
+                  <div class="img-box">
+                    <img src="frames/zp_quarter_2_POLE-0015_gf1949_sf180.png" alt="POLE-0015_obs3_gf1949" />
+                    <svg viewBox="0 0 1920 1080" preserveAspectRatio="xMidYMid meet"><rect x="869.72" y="580.36" width="73.75999999999999" height="172.62" fill="none" stroke="#38bdf8" stroke-width="4" stroke-dasharray="10,6" /><line x1="906.6" y1="587.05" x2="902.73" y2="752.09" stroke="#facc15" stroke-width="4" /><circle cx="906.6" cy="587.05" r="8" fill="#22c55e" stroke="#052e16" stroke-width="2" /><circle cx="902.73" cy="752.09" r="8" fill="#ef4444" stroke="#450a0a" stroke-width="2" /></svg>
+                  </div>
+                  <div class="obs-meta">
+                    <div><b>POLE-0015_obs3_gf1949</b> · <span class="tag">manual_annotation</span></div>
+                    <div>Timestamp: 2026-10-20T11:33:04.164 | Drone: DJI M3T</div>
+                    <div>Orient: pitch -46.6°, yaw -164.3° | Alt: 25.97 m</div>
+                    <div>Focal: 24.0mm (dzoom 1.0x) | Calibration: approximate_from_35mm_equiv</div>
+                    <div><b>Method B (Pose+Ground):</b> 6.269 m (±0.418 m) | Skew: 0.2964 m</div>
+                    <div><b>Method C (GPS-Assisted):</b> 19.584 m (±1.088 m) | <b>Method A (Pinhole):</b> 7.298 m</div>
+                    <div>Status: <b>valid_experimental_estimate</b> </div>
+                  </div>
+                </div>
+                </div>
+            </section>
+            
+            <section class="asset-group">
+              <h2>ZP Quarter 2 / POLE-0004 (11kv_pole)</h2>
+              <div class="agg-bar">
+                <span><b>Method B Median:</b> 5.698 m (std=0.175 m, accepted=3/3)</span>
+                <span><b>Method C Median:</b> 15.722 m</span>
+                <span><b>Method D (Multi-View):</b> strict=5.942 (valid), relaxed_diag=5.942 m (baseline=13.619 m, angle=26.445°)</span>
+                <span><b>Status:</b> approximate_calibration</span>
+              </div>
+              <div class="obs-grid">
+                <div class="obs-card">
+                  <div class="img-box">
+                    <img src="frames/zp_quarter_2_POLE-0004_gf705_sf343.png" alt="POLE-0004_obs1_gf705" />
+                    <svg viewBox="0 0 1920 1080" preserveAspectRatio="xMidYMid meet"><rect x="871.4" y="446.1" width="132.29000000000008" height="350.36" fill="none" stroke="#38bdf8" stroke-width="4" stroke-dasharray="10,6" /><line x1="904.83" y1="462.46" x2="999.09" y2="788.46" stroke="#facc15" stroke-width="4" /><circle cx="904.83" cy="462.46" r="8" fill="#22c55e" stroke="#052e16" stroke-width="2" /><circle cx="999.09" cy="788.46" r="8" fill="#ef4444" stroke="#450a0a" stroke-width="2" /></svg>
+                  </div>
+                  <div class="obs-meta">
+                    <div><b>POLE-0004_obs1_gf705</b> · <span class="tag">manual_annotation</span></div>
+                    <div>Timestamp: 2026-10-20T11:29:23.947 | Drone: DJI M3T</div>
+                    <div>Orient: pitch -37.8°, yaw 27.8° | Alt: 13.741 m</div>
+                    <div>Focal: 24.0mm (dzoom 1.0x) | Calibration: approximate_from_35mm_equiv</div>
+                    <div><b>Method B (Pose+Ground):</b> 5.761 m (±0.635 m) | Skew: 1.2103 m</div>
+                    <div><b>Method C (GPS-Assisted):</b> 16.842 m (±8.777 m) | <b>Method A (Pinhole):</b> 9.68 m</div>
+                    <div>Status: <b>valid_experimental_estimate</b> </div>
+                  </div>
+                </div>
+                
+                <div class="obs-card">
+                  <div class="img-box">
+                    <img src="frames/zp_quarter_2_POLE-0004_gf585_sf223.png" alt="POLE-0004_obs2_gf585" />
+                    <svg viewBox="0 0 1920 1080" preserveAspectRatio="xMidYMid meet"><rect x="904.94" y="276.45" width="104.9899999999999" height="238.85999999999996" fill="none" stroke="#38bdf8" stroke-width="4" stroke-dasharray="10,6" /><line x1="936.92" y1="286.61" x2="996.68" y2="511.4" stroke="#facc15" stroke-width="4" /><circle cx="936.92" cy="286.61" r="8" fill="#22c55e" stroke="#052e16" stroke-width="2" /><circle cx="996.68" cy="511.4" r="8" fill="#ef4444" stroke="#450a0a" stroke-width="2" /></svg>
+                  </div>
+                  <div class="obs-meta">
+                    <div><b>POLE-0004_obs2_gf585</b> · <span class="tag">manual_annotation</span></div>
+                    <div>Timestamp: 2026-10-20T11:29:19.944 | Drone: DJI M3T</div>
+                    <div>Orient: pitch -37.8°, yaw 60.4° | Alt: 15.855 m</div>
+                    <div>Focal: 24.0mm (dzoom 1.0x) | Calibration: approximate_from_35mm_equiv</div>
+                    <div><b>Method B (Pose+Ground):</b> 5.362 m (±0.536 m) | Skew: 1.2423 m</div>
+                    <div><b>Method C (GPS-Assisted):</b> 10.851 m (±4.521 m) | <b>Method A (Pinhole):</b> 8.299 m</div>
+                    <div>Status: <b>valid_experimental_estimate</b> </div>
+                  </div>
+                </div>
+                
+                <div class="obs-card">
+                  <div class="img-box">
+                    <img src="frames/zp_quarter_2_POLE-0004_gf675_sf313.png" alt="POLE-0004_obs3_gf675" />
+                    <svg viewBox="0 0 1920 1080" preserveAspectRatio="xMidYMid meet"><rect x="896.41" y="450.9" width="125.78000000000009" height="318.59000000000003" fill="none" stroke="#38bdf8" stroke-width="4" stroke-dasharray="10,6" /><line x1="927.18" y1="463.26" x2="1021.17" y2="763.08" stroke="#facc15" stroke-width="4" /><circle cx="927.18" cy="463.26" r="8" fill="#22c55e" stroke="#052e16" stroke-width="2" /><circle cx="1021.17" cy="763.08" r="8" fill="#ef4444" stroke="#450a0a" stroke-width="2" /></svg>
+                  </div>
+                  <div class="obs-meta">
+                    <div><b>POLE-0004_obs3_gf675</b> · <span class="tag">manual_annotation</span></div>
+                    <div>Timestamp: 2026-10-20T11:29:22.947 | Drone: DJI M3T</div>
+                    <div>Orient: pitch -37.8°, yaw 34.4° | Alt: 14.494 m</div>
+                    <div>Focal: 24.0mm (dzoom 1.0x) | Calibration: approximate_from_35mm_equiv</div>
+                    <div><b>Method B (Pose+Ground):</b> 5.698 m (±0.597 m) | Skew: 1.3784 m</div>
+                    <div><b>Method C (GPS-Assisted):</b> 15.722 m (±7.882 m) | <b>Method A (Pinhole):</b> 9.317 m</div>
+                    <div>Status: <b>valid_experimental_estimate</b> </div>
+                  </div>
+                </div>
+                </div>
+            </section>
+            
+            <section class="asset-group">
+              <h2>zp / POLE-0010 (uncategorized)</h2>
+              <div class="agg-bar">
+                <span><b>Method B Median:</b> 8.615 m (std=0.147 m, accepted=3/3)</span>
+                <span><b>Method C Median:</b> 3.073 m</span>
+                <span><b>Method D (Multi-View):</b> strict=8.635 (valid), relaxed_diag=8.635 m (baseline=15.251 m, angle=22.607°)</span>
+                <span><b>Status:</b> approximate_calibration</span>
+              </div>
+              <div class="obs-grid">
+                <div class="obs-card">
+                  <div class="img-box">
+                    <img src="frames/zp_POLE-0010_gf837_sf462.png" alt="POLE-0010_obs1_gf837" />
+                    <svg viewBox="0 0 1920 1080" preserveAspectRatio="xMidYMid meet"><rect x="914.53" y="382.37" width="97.51999999999998" height="331.47" fill="none" stroke="#38bdf8" stroke-width="4" stroke-dasharray="10,6" /><line x1="957.67" y1="387.38" x2="966.56" y2="713.66" stroke="#facc15" stroke-width="4" /><circle cx="957.67" cy="387.38" r="8" fill="#22c55e" stroke="#052e16" stroke-width="2" /><circle cx="966.56" cy="713.66" r="8" fill="#ef4444" stroke="#450a0a" stroke-width="2" /></svg>
+                  </div>
+                  <div class="obs-meta">
+                    <div><b>POLE-0010_obs1_gf837</b> · <span class="tag">manual_annotation</span></div>
+                    <div>Timestamp: 2026-10-20T11:35:05.104 | Drone: DJI M3T</div>
+                    <div>Orient: pitch -39.7°, yaw 58.3° | Alt: 19.953 m</div>
+                    <div>Focal: 24.0mm (dzoom 1.0x) | Calibration: approximate_from_35mm_equiv</div>
+                    <div><b>Method B (Pose+Ground):</b> 8.387 m (±0.645 m) | Skew: 0.1838 m</div>
+                    <div><b>Method C (GPS-Assisted):</b> — | <b>Method A (Pinhole):</b> 4.835 m</div>
+                    <div>Status: <b>valid_experimental_estimate</b> </div>
+                  </div>
+                </div>
+                
+                <div class="obs-card">
+                  <div class="img-box">
+                    <img src="frames/zp_POLE-0010_gf546_sf171.png" alt="POLE-0010_obs2_gf546" />
+                    <svg viewBox="0 0 1920 1080" preserveAspectRatio="xMidYMid meet"><rect x="850.76" y="157.4" width="78.91999999999996" height="307.15" fill="none" stroke="#38bdf8" stroke-width="4" stroke-dasharray="10,6" /><line x1="885.62" y1="160.28" x2="900.21" y2="453.86" stroke="#facc15" stroke-width="4" /><circle cx="885.62" cy="160.28" r="8" fill="#22c55e" stroke="#052e16" stroke-width="2" /><circle cx="900.21" cy="453.86" r="8" fill="#ef4444" stroke="#450a0a" stroke-width="2" /></svg>
+                  </div>
+                  <div class="obs-meta">
+                    <div><b>POLE-0010_obs2_gf546</b> · <span class="tag">manual_annotation</span></div>
+                    <div>Timestamp: 2026-10-20T11:34:55.396 | Drone: DJI M3T</div>
+                    <div>Orient: pitch -36.0°, yaw 40.8° | Alt: 19.143 m</div>
+                    <div>Focal: 24.0mm (dzoom 1.0x) | Calibration: approximate_from_35mm_equiv</div>
+                    <div><b>Method B (Pose+Ground):</b> 8.741 m (±0.763 m) | Skew: 0.1178 m</div>
+                    <div><b>Method C (GPS-Assisted):</b> 4.567 m (±0.853 m) | <b>Method A (Pinhole):</b> 3.862 m</div>
+                    <div>Status: <b>valid_experimental_estimate</b> </div>
+                  </div>
+                </div>
+                
+                <div class="obs-card">
+                  <div class="img-box">
+                    <img src="frames/zp_POLE-0010_gf786_sf411.png" alt="POLE-0010_obs3_gf786" />
+                    <svg viewBox="0 0 1920 1080" preserveAspectRatio="xMidYMid meet"><rect x="883.17" y="290.45" width="101.82000000000005" height="353.63000000000005" fill="none" stroke="#38bdf8" stroke-width="4" stroke-dasharray="10,6" /><line x1="928.52" y1="317.75" x2="940.78" y2="645.6" stroke="#facc15" stroke-width="4" /><circle cx="928.52" cy="317.75" r="8" fill="#22c55e" stroke="#052e16" stroke-width="2" /><circle cx="940.78" cy="645.6" r="8" fill="#ef4444" stroke="#450a0a" stroke-width="2" /></svg>
+                  </div>
+                  <div class="obs-meta">
+                    <div><b>POLE-0010_obs3_gf786</b> · <span class="tag">manual_annotation</span></div>
+                    <div>Timestamp: 2026-10-20T11:35:03.405 | Drone: DJI M3T</div>
+                    <div>Orient: pitch -39.1°, yaw 57.0° | Alt: 19.952 m</div>
+                    <div>Focal: 24.0mm (dzoom 1.0x) | Calibration: approximate_from_35mm_equiv</div>
+                    <div><b>Method B (Pose+Ground):</b> 8.615 m (±0.669 m) | Skew: 0.1469 m</div>
+                    <div><b>Method C (GPS-Assisted):</b> 1.579 m (±1.252 m) | <b>Method A (Pinhole):</b> —</div>
+                    <div>Status: <b>valid_experimental_estimate</b> </div>
+                  </div>
+                </div>
+                </div>
+            </section>
+            
+            <section class="asset-group">
+              <h2>zp / POLE-0002 (uncategorized)</h2>
+              <div class="agg-bar">
+                <span><b>Method B Median:</b> 7.329 m (std=1.009 m, accepted=3/3)</span>
+                <span><b>Method C Median:</b> 3.359 m</span>
+                <span><b>Method D (Multi-View):</b> strict=6.184 (valid), relaxed_diag=6.184 m (baseline=18.339 m, angle=30.944°)</span>
+                <span><b>Status:</b> approximate_calibration</span>
+              </div>
+              <div class="obs-grid">
+                <div class="obs-card">
+                  <div class="img-box">
+                    <img src="frames/zp_POLE-0002_gf123_sf123.png" alt="POLE-0002_obs1_gf123" />
+                    <svg viewBox="0 0 1920 1080" preserveAspectRatio="xMidYMid meet"><rect x="871.25" y="429.61" width="66.5" height="249.56999999999994" fill="none" stroke="#38bdf8" stroke-width="4" stroke-dasharray="10,6" /><line x1="905.24" y1="436.39" x2="903.31" y2="639.85" stroke="#facc15" stroke-width="4" /><circle cx="905.24" cy="436.39" r="8" fill="#22c55e" stroke="#052e16" stroke-width="2" /><circle cx="903.31" cy="639.85" r="8" fill="#ef4444" stroke="#450a0a" stroke-width="2" /></svg>
+                  </div>
+                  <div class="obs-meta">
+                    <div><b>POLE-0002_obs1_gf123</b> · <span class="tag">manual_annotation</span></div>
+                    <div>Timestamp: 2026-10-20T11:33:02.262 | Drone: DJI M3T</div>
+                    <div>Orient: pitch -46.5°, yaw 179.1° | Alt: 25.852 m</div>
+                    <div>Focal: 24.0mm (dzoom 1.0x) | Calibration: approximate_from_35mm_equiv</div>
+                    <div><b>Method B (Pose+Ground):</b> 7.329 m (±0.463 m) | Skew: 0.2905 m</div>
+                    <div><b>Method C (GPS-Assisted):</b> 3.411 m (±1.054 m) | <b>Method A (Pinhole):</b> 1.617 m</div>
+                    <div>Status: <b>valid_experimental_estimate</b> </div>
+                  </div>
+                </div>
+                
+                <div class="obs-card">
+                  <div class="img-box">
+                    <img src="frames/zp_POLE-0002_gf228_sf228.png" alt="POLE-0002_obs2_gf228" />
+                    <svg viewBox="0 0 1920 1080" preserveAspectRatio="xMidYMid meet"><rect x="1012.54" y="353.48" width="73.84000000000015" height="266.03" fill="none" stroke="#38bdf8" stroke-width="4" stroke-dasharray="10,6" /><line x1="1068.92" y1="412.87" x2="1038.24" y2="618.36" stroke="#facc15" stroke-width="4" /><circle cx="1068.92" cy="412.87" r="8" fill="#22c55e" stroke="#052e16" stroke-width="2" /><circle cx="1038.24" cy="618.36" r="8" fill="#ef4444" stroke="#450a0a" stroke-width="2" /></svg>
+                  </div>
+                  <div class="obs-meta">
+                    <div><b>POLE-0002_obs2_gf228</b> · <span class="tag">manual_annotation</span></div>
+                    <div>Timestamp: 2026-10-20T11:33:05.766 | Drone: DJI M3T</div>
+                    <div>Orient: pitch -55.9°, yaw -146.1° | Alt: 25.751 m</div>
+                    <div>Focal: 24.0mm (dzoom 1.0x) | Calibration: approximate_from_35mm_equiv</div>
+                    <div><b>Method B (Pose+Ground):</b> 7.777 m (±0.502 m) | Skew: 0.1747 m</div>
+                    <div><b>Method C (GPS-Assisted):</b> 3.359 m (±1.53 m) | <b>Method A (Pinhole):</b> —</div>
+                    <div>Status: <b>valid_experimental_estimate</b> </div>
+                  </div>
+                </div>
+                
+                <div class="obs-card">
+                  <div class="img-box">
+                    <img src="frames/zp_POLE-0002_gf90_sf90.png" alt="POLE-0002_obs3_gf90" />
+                    <svg viewBox="0 0 1920 1080" preserveAspectRatio="xMidYMid meet"><rect x="869.76" y="349.03" width="59.460000000000036" height="236.14" fill="none" stroke="#38bdf8" stroke-width="4" stroke-dasharray="10,6" /><line x1="904.78" y1="358.19" x2="902.14" y2="502.82" stroke="#facc15" stroke-width="4" /><circle cx="904.78" cy="358.19" r="8" fill="#22c55e" stroke="#052e16" stroke-width="2" /><circle cx="902.14" cy="502.82" r="8" fill="#ef4444" stroke="#450a0a" stroke-width="2" /></svg>
+                  </div>
+                  <div class="obs-meta">
+                    <div><b>POLE-0002_obs3_gf90</b> · <span class="tag">manual_annotation</span></div>
+                    <div>Timestamp: 2026-10-20T11:33:01.162 | Drone: DJI M3T</div>
+                    <div>Orient: pitch -46.5°, yaw 179.1° | Alt: 25.867 m</div>
+                    <div>Focal: 24.0mm (dzoom 1.0x) | Calibration: approximate_from_35mm_equiv</div>
+                    <div><b>Method B (Pose+Ground):</b> 5.447 m (±0.376 m) | Skew: 0.2578 m</div>
+                    <div><b>Method C (GPS-Assisted):</b> 2.468 m (±0.625 m) | <b>Method A (Pinhole):</b> —</div>
+                    <div>Status: <b>valid_experimental_estimate</b> </div>
+                  </div>
+                </div>
+                </div>
+            </section>
+            
+            <section class="asset-group">
+              <h2>zp / POLE-0003 (uncategorized)</h2>
+              <div class="agg-bar">
+                <span><b>Method B Median:</b> 7.623 m (std=0.03 m, accepted=3/3)</span>
+                <span><b>Method C Median:</b> — m</span>
+                <span><b>Method D (Multi-View):</b> strict=rejected (base_insufficient_camera_baseline;top_insufficient_camera_baseline), relaxed_diag=— m (baseline=— m, angle=—°)</span>
+                <span><b>Status:</b> approximate_calibration</span>
+              </div>
+              <div class="obs-grid">
+                <div class="obs-card">
+                  <div class="img-box">
+                    <img src="frames/zp_POLE-0003_gf372_sf372.png" alt="POLE-0003_obs1_gf372" />
+                    <svg viewBox="0 0 1920 1080" preserveAspectRatio="xMidYMid meet"><rect x="838.59" y="407.68" width="59.809999999999945" height="207.37999999999994" fill="none" stroke="#38bdf8" stroke-width="4" stroke-dasharray="10,6" /><line x1="864.76" y1="405.37" x2="874.78" y2="614.51" stroke="#facc15" stroke-width="4" /><circle cx="864.76" cy="405.37" r="8" fill="#22c55e" stroke="#052e16" stroke-width="2" /><circle cx="874.78" cy="614.51" r="8" fill="#ef4444" stroke="#450a0a" stroke-width="2" /></svg>
+                  </div>
+                  <div class="obs-meta">
+                    <div><b>POLE-0003_obs1_gf372</b> · <span class="tag">manual_annotation</span></div>
+                    <div>Timestamp: 2026-10-20T11:33:10.574 | Drone: DJI M3T</div>
+                    <div>Orient: pitch -55.9°, yaw -129.0° | Alt: 25.249 m</div>
+                    <div>Focal: 24.0mm (dzoom 1.0x) | Calibration: approximate_from_35mm_equiv</div>
+                    <div><b>Method B (Pose+Ground):</b> 7.653 m (±0.5 m) | Skew: 0.2543 m</div>
+                    <div><b>Method C (GPS-Assisted):</b> — | <b>Method A (Pinhole):</b> 2.583 m</div>
+                    <div>Status: <b>valid_experimental_estimate</b> </div>
+                  </div>
+                </div>
+                
+                <div class="obs-card">
+                  <div class="img-box">
+                    <img src="frames/zp_POLE-0003_gf360_sf360.png" alt="POLE-0003_obs2_gf360" />
+                    <svg viewBox="0 0 1920 1080" preserveAspectRatio="xMidYMid meet"><rect x="841.67" y="419.36" width="56.440000000000055" height="196.66999999999996" fill="none" stroke="#38bdf8" stroke-width="4" stroke-dasharray="10,6" /><line x1="865.48" y1="404.95" x2="871.36" y2="613.54" stroke="#facc15" stroke-width="4" /><circle cx="865.48" cy="404.95" r="8" fill="#22c55e" stroke="#052e16" stroke-width="2" /><circle cx="871.36" cy="613.54" r="8" fill="#ef4444" stroke="#450a0a" stroke-width="2" /></svg>
+                  </div>
+                  <div class="obs-meta">
+                    <div><b>POLE-0003_obs2_gf360</b> · <span class="tag">manual_annotation</span></div>
+                    <div>Timestamp: 2026-10-20T11:33:10.172 | Drone: DJI M3T</div>
+                    <div>Orient: pitch -55.9°, yaw -129.0° | Alt: 25.256 m</div>
+                    <div>Focal: 24.0mm (dzoom 1.0x) | Calibration: approximate_from_35mm_equiv</div>
+                    <div><b>Method B (Pose+Ground):</b> 7.623 m (±0.498 m) | Skew: 0.3479 m</div>
+                    <div><b>Method C (GPS-Assisted):</b> — | <b>Method A (Pinhole):</b> 2.582 m</div>
+                    <div>Status: <b>valid_experimental_estimate</b> </div>
+                  </div>
+                </div>
+                
+                <div class="obs-card">
+                  <div class="img-box">
+                    <img src="frames/zp_POLE-0003_gf309_sf309.png" alt="POLE-0003_obs3_gf309" />
+                    <svg viewBox="0 0 1920 1080" preserveAspectRatio="xMidYMid meet"><rect x="843.76" y="421.3" width="55.89999999999998" height="196.74999999999994" fill="none" stroke="#38bdf8" stroke-width="4" stroke-dasharray="10,6" /><line x1="869.51" y1="411.3" x2="876.85" y2="617.03" stroke="#facc15" stroke-width="4" /><circle cx="869.51" cy="411.3" r="8" fill="#22c55e" stroke="#052e16" stroke-width="2" /><circle cx="876.85" cy="617.03" r="8" fill="#ef4444" stroke="#450a0a" stroke-width="2" /></svg>
+                  </div>
+                  <div class="obs-meta">
+                    <div><b>POLE-0003_obs3_gf309</b> · <span class="tag">manual_annotation</span></div>
+                    <div>Timestamp: 2026-10-20T11:33:08.470 | Drone: DJI M3T</div>
+                    <div>Orient: pitch -55.9°, yaw -129.0° | Alt: 25.318 m</div>
+                    <div>Focal: 24.0mm (dzoom 1.0x) | Calibration: approximate_from_35mm_equiv</div>
+                    <div><b>Method B (Pose+Ground):</b> 7.581 m (±0.496 m) | Skew: 0.2893 m</div>
+                    <div><b>Method C (GPS-Assisted):</b> — | <b>Method A (Pinhole):</b> 2.534 m</div>
+                    <div>Status: <b>valid_experimental_estimate</b> </div>
+                  </div>
+                </div>
+                </div>
+            </section>
+            
+            <section class="asset-group">
+              <h2>zp / POLE-0006 (uncategorized)</h2>
+              <div class="agg-bar">
+                <span><b>Method B Median:</b> 7.534 m (std=0.027 m, accepted=3/3)</span>
+                <span><b>Method C Median:</b> — m</span>
+                <span><b>Method D (Multi-View):</b> strict=rejected (base_insufficient_camera_baseline;top_insufficient_camera_baseline), relaxed_diag=— m (baseline=— m, angle=—°)</span>
+                <span><b>Status:</b> approximate_calibration</span>
+              </div>
+              <div class="obs-grid">
+                <div class="obs-card">
+                  <div class="img-box">
+                    <img src="frames/zp_POLE-0006_gf258_sf258.png" alt="POLE-0006_obs1_gf258" />
+                    <svg viewBox="0 0 1920 1080" preserveAspectRatio="xMidYMid meet"><rect x="721.71" y="437.38" width="59.44999999999993" height="190.10000000000002" fill="none" stroke="#38bdf8" stroke-width="4" stroke-dasharray="10,6" /><line x1="738.66" y1="424.16" x2="769.18" y2="627.21" stroke="#facc15" stroke-width="4" /><circle cx="738.66" cy="424.16" r="8" fill="#22c55e" stroke="#052e16" stroke-width="2" /><circle cx="769.18" cy="627.21" r="8" fill="#ef4444" stroke="#450a0a" stroke-width="2" /></svg>
+                  </div>
+                  <div class="obs-meta">
+                    <div><b>POLE-0006_obs1_gf258</b> · <span class="tag">manual_annotation</span></div>
+                    <div>Timestamp: 2026-10-20T11:33:06.769 | Drone: DJI M3T</div>
+                    <div>Orient: pitch -55.9°, yaw -120.8° | Alt: 25.457 m</div>
+                    <div>Focal: 24.0mm (dzoom 1.0x) | Calibration: approximate_from_35mm_equiv</div>
+                    <div><b>Method B (Pose+Ground):</b> 7.494 m (±0.485 m) | Skew: 0.3956 m</div>
+                    <div><b>Method C (GPS-Assisted):</b> — | <b>Method A (Pinhole):</b> 2.589 m</div>
+                    <div>Status: <b>valid_experimental_estimate</b> </div>
+                  </div>
+                </div>
+                
+                <div class="obs-card">
+                  <div class="img-box">
+                    <img src="frames/zp_POLE-0006_gf267_sf267.png" alt="POLE-0006_obs2_gf267" />
+                    <svg viewBox="0 0 1920 1080" preserveAspectRatio="xMidYMid meet"><rect x="724.9" y="439.3" width="54.620000000000005" height="188.95" fill="none" stroke="#38bdf8" stroke-width="4" stroke-dasharray="10,6" /><line x1="738.1" y1="424.75" x2="769.15" y2="629.39" stroke="#facc15" stroke-width="4" /><circle cx="738.1" cy="424.75" r="8" fill="#22c55e" stroke="#052e16" stroke-width="2" /><circle cx="769.15" cy="629.39" r="8" fill="#ef4444" stroke="#450a0a" stroke-width="2" /></svg>
+                  </div>
+                  <div class="obs-meta">
+                    <div><b>POLE-0006_obs2_gf267</b> · <span class="tag">manual_annotation</span></div>
+                    <div>Timestamp: 2026-10-20T11:33:07.070 | Drone: DJI M3T</div>
+                    <div>Orient: pitch -55.9°, yaw -121.4° | Alt: 25.408 m</div>
+                    <div>Focal: 24.0mm (dzoom 1.0x) | Calibration: approximate_from_35mm_equiv</div>
+                    <div><b>Method B (Pose+Ground):</b> 7.534 m (±0.488 m) | Skew: 0.3941 m</div>
+                    <div><b>Method C (GPS-Assisted):</b> — | <b>Method A (Pinhole):</b> 2.594 m</div>
+                    <div>Status: <b>valid_experimental_estimate</b> </div>
+                  </div>
+                </div>
+                
+                <div class="obs-card">
+                  <div class="img-box">
+                    <img src="frames/zp_POLE-0006_gf264_sf264.png" alt="POLE-0006_obs3_gf264" />
+                    <svg viewBox="0 0 1920 1080" preserveAspectRatio="xMidYMid meet"><rect x="718.35" y="442.87" width="58.129999999999995" height="185.97000000000003" fill="none" stroke="#38bdf8" stroke-width="4" stroke-dasharray="10,6" /><line x1="730.75" y1="422.3" x2="766.86" y2="627.18" stroke="#facc15" stroke-width="4" /><circle cx="730.75" cy="422.3" r="8" fill="#22c55e" stroke="#052e16" stroke-width="2" /><circle cx="766.86" cy="627.18" r="8" fill="#ef4444" stroke="#450a0a" stroke-width="2" /></svg>
+                  </div>
+                  <div class="obs-meta">
+                    <div><b>POLE-0006_obs3_gf264</b> · <span class="tag">manual_annotation</span></div>
+                    <div>Timestamp: 2026-10-20T11:33:06.971 | Drone: DJI M3T</div>
+                    <div>Orient: pitch -55.9°, yaw -120.7° | Alt: 25.417 m</div>
+                    <div>Focal: 24.0mm (dzoom 1.0x) | Calibration: approximate_from_35mm_equiv</div>
+                    <div><b>Method B (Pose+Ground):</b> 7.56 m (±0.489 m) | Skew: 0.3125 m</div>
+                    <div><b>Method C (GPS-Assisted):</b> — | <b>Method A (Pinhole):</b> 2.622 m</div>
+                    <div>Status: <b>valid_experimental_estimate</b> </div>
+                  </div>
+                </div>
+                </div>
+            </section>
+            
+            <section class="asset-group">
+              <h2>last6 / POLE-0008 (lt_pole)</h2>
+              <div class="agg-bar">
+                <span><b>Method B Median:</b> 10.031 m (std=0.313 m, accepted=3/3)</span>
+                <span><b>Method C Median:</b> 11.184 m</span>
+                <span><b>Method D (Multi-View):</b> strict=rejected (physically_inconsistent_pole_tilt), relaxed_diag=— m (baseline=10.236 m, angle=15.871°)</span>
+                <span><b>Status:</b> approximate_calibration</span>
+              </div>
+              <div class="obs-grid">
+                <div class="obs-card">
+                  <div class="img-box">
+                    <img src="frames/last6_POLE-0008_gf1394_sf613.png" alt="POLE-0008_obs1_gf1394" />
+                    <svg viewBox="0 0 1920 1080" preserveAspectRatio="xMidYMid meet"><rect x="713.62" y="292.9" width="156.04999999999995" height="451.87" fill="none" stroke="#38bdf8" stroke-width="4" stroke-dasharray="10,6" /><line x1="784.56" y1="302.95" x2="813.33" y2="722.33" stroke="#facc15" stroke-width="4" /><circle cx="784.56" cy="302.95" r="8" fill="#22c55e" stroke="#052e16" stroke-width="2" /><circle cx="813.33" cy="722.33" r="8" fill="#ef4444" stroke="#450a0a" stroke-width="2" /></svg>
+                  </div>
+                  <div class="obs-meta">
+                    <div><b>POLE-0008_obs1_gf1394</b> · <span class="tag">manual_annotation</span></div>
+                    <div>Timestamp: 2026-10-09T13:52:41.741 | Drone: DJI M3T</div>
+                    <div>Orient: pitch -45.0°, yaw 148.6° | Alt: 20.379 m</div>
+                    <div>Focal: 24.0mm (dzoom 1.0x) | Calibration: approximate_from_35mm_equiv</div>
+                    <div><b>Method B (Pose+Ground):</b> 10.145 m (±0.754 m) | Skew: 0.4382 m</div>
+                    <div><b>Method C (GPS-Assisted):</b> 11.977 m (±1.977 m) | <b>Method A (Pinhole):</b> 6.251 m</div>
+                    <div>Status: <b>valid_experimental_estimate</b> </div>
+                  </div>
+                </div>
+                
+                <div class="obs-card">
+                  <div class="img-box">
+                    <img src="frames/last6_POLE-0008_gf1304_sf523.png" alt="POLE-0008_obs2_gf1304" />
+                    <svg viewBox="0 0 1920 1080" preserveAspectRatio="xMidYMid meet"><rect x="746.87" y="18.38" width="96.58000000000004" height="242.12" fill="none" stroke="#38bdf8" stroke-width="4" stroke-dasharray="10,6" /><line x1="791.42" y1="36.09" x2="813.4" y2="385.17" stroke="#facc15" stroke-width="4" /><circle cx="791.42" cy="36.09" r="8" fill="#22c55e" stroke="#052e16" stroke-width="2" /><circle cx="813.4" cy="385.17" r="8" fill="#ef4444" stroke="#450a0a" stroke-width="2" /></svg>
+                  </div>
+                  <div class="obs-meta">
+                    <div><b>POLE-0008_obs2_gf1304</b> · <span class="tag">manual_annotation</span></div>
+                    <div>Timestamp: 2026-10-09T13:52:38.737 | Drone: DJI M3T</div>
+                    <div>Orient: pitch -45.0°, yaw 150.9° | Alt: 20.401 m</div>
+                    <div>Focal: 24.0mm (dzoom 1.0x) | Calibration: approximate_from_35mm_equiv</div>
+                    <div><b>Method B (Pose+Ground):</b> 9.432 m (±0.742 m) | Skew: 0.3245 m</div>
+                    <div><b>Method C (GPS-Assisted):</b> 10.05 m (±1.063 m) | <b>Method A (Pinhole):</b> 8.119 m</div>
+                    <div>Status: <b>valid_experimental_estimate</b> </div>
+                  </div>
+                </div>
+                
+                <div class="obs-card">
+                  <div class="img-box">
+                    <img src="frames/last6_POLE-0008_gf1334_sf553.png" alt="POLE-0008_obs3_gf1334" />
+                    <svg viewBox="0 0 1920 1080" preserveAspectRatio="xMidYMid meet"><rect x="753.06" y="112.91" width="124.0100000000001" height="348.40999999999997" fill="none" stroke="#38bdf8" stroke-width="4" stroke-dasharray="10,6" /><line x1="810.21" y1="126.21" x2="829.64" y2="525.92" stroke="#facc15" stroke-width="4" /><circle cx="810.21" cy="126.21" r="8" fill="#22c55e" stroke="#052e16" stroke-width="2" /><circle cx="829.64" cy="525.92" r="8" fill="#ef4444" stroke="#450a0a" stroke-width="2" /></svg>
+                  </div>
+                  <div class="obs-meta">
+                    <div><b>POLE-0008_obs3_gf1334</b> · <span class="tag">manual_annotation</span></div>
+                    <div>Timestamp: 2026-10-09T13:52:39.739 | Drone: DJI M3T</div>
+                    <div>Orient: pitch -45.0°, yaw 149.1° | Alt: 20.34 m</div>
+                    <div>Focal: 24.0mm (dzoom 1.0x) | Calibration: approximate_from_35mm_equiv</div>
+                    <div><b>Method B (Pose+Ground):</b> 10.031 m (±0.763 m) | Skew: 0.4056 m</div>
+                    <div><b>Method C (GPS-Assisted):</b> 11.184 m (±1.43 m) | <b>Method A (Pinhole):</b> 7.686 m</div>
+                    <div>Status: <b>valid_experimental_estimate</b> </div>
+                  </div>
+                </div>
+                </div>
+            </section>
+            
+            <section class="asset-group">
+              <h2>last6 / POLE-0002 (dtc)</h2>
+              <div class="agg-bar">
+                <span><b>Method B Median:</b> 8.669 m (std=0.048 m, accepted=3/3)</span>
+                <span><b>Method C Median:</b> — m</span>
+                <span><b>Method D (Multi-View):</b> strict=rejected (base_insufficient_camera_baseline;top_insufficient_camera_baseline), relaxed_diag=— m (baseline=— m, angle=—°)</span>
+                <span><b>Status:</b> approximate_calibration</span>
+              </div>
+              <div class="obs-grid">
+                <div class="obs-card">
+                  <div class="img-box">
+                    <img src="frames/last6_POLE-0002_gf270_sf270.png" alt="POLE-0002_obs1_gf270" />
+                    <svg viewBox="0 0 1920 1080" preserveAspectRatio="xMidYMid meet"><rect x="762.01" y="183.67" width="353.30999999999995" height="708.46" fill="none" stroke="#38bdf8" stroke-width="4" stroke-dasharray="10,6" /><line x1="1015.09" y1="239.62" x2="1004.47" y2="889.2" stroke="#facc15" stroke-width="4" /><circle cx="1015.09" cy="239.62" r="8" fill="#22c55e" stroke="#052e16" stroke-width="2" /><circle cx="1004.47" cy="889.2" r="8" fill="#ef4444" stroke="#450a0a" stroke-width="2" /></svg>
+                  </div>
+                  <div class="obs-meta">
+                    <div><b>POLE-0002_obs1_gf270</b> · <span class="tag">manual_annotation</span></div>
+                    <div>Timestamp: 2026-10-09T13:49:46.456 | Drone: DJI M3T</div>
+                    <div>Orient: pitch -27.0°, yaw 115.8° | Alt: 11.587 m</div>
+                    <div>Focal: 24.0mm (dzoom 1.0x) | Calibration: approximate_from_35mm_equiv</div>
+                    <div><b>Method B (Pose+Ground):</b> 8.669 m (±1.141 m) | Skew: 0.0353 m</div>
+                    <div><b>Method C (GPS-Assisted):</b> — | <b>Method A (Pinhole):</b> 6.626 m</div>
+                    <div>Status: <b>valid_experimental_estimate</b> </div>
+                  </div>
+                </div>
+                
+                <div class="obs-card">
+                  <div class="img-box">
+                    <img src="frames/last6_POLE-0002_gf150_sf150.png" alt="POLE-0002_obs2_gf150" />
+                    <svg viewBox="0 0 1920 1080" preserveAspectRatio="xMidYMid meet"><rect x="1633.27" y="229.43" width="285.6700000000001" height="727.06" fill="none" stroke="#38bdf8" stroke-width="4" stroke-dasharray="10,6" /><line x1="1852.63" y1="252.36" x2="1642.47" y2="944.39" stroke="#facc15" stroke-width="4" /><circle cx="1852.63" cy="252.36" r="8" fill="#22c55e" stroke="#052e16" stroke-width="2" /><circle cx="1642.47" cy="944.39" r="8" fill="#ef4444" stroke="#450a0a" stroke-width="2" /></svg>
+                  </div>
+                  <div class="obs-meta">
+                    <div><b>POLE-0002_obs2_gf150</b> · <span class="tag">manual_annotation</span></div>
+                    <div>Timestamp: 2026-10-09T13:49:42.453 | Drone: DJI M3T</div>
+                    <div>Orient: pitch -27.0°, yaw 83.6° | Alt: 11.524 m</div>
+                    <div>Focal: 24.0mm (dzoom 1.0x) | Calibration: approximate_from_35mm_equiv</div>
+                    <div><b>Method B (Pose+Ground):</b> 8.705 m (±1.151 m) | Skew: 0.2015 m</div>
+                    <div><b>Method C (GPS-Assisted):</b> — | <b>Method A (Pinhole):</b> 8.45 m</div>
+                    <div>Status: <b>valid_experimental_estimate</b> </div>
+                  </div>
+                </div>
+                
+                <div class="obs-card">
+                  <div class="img-box">
+                    <img src="frames/last6_POLE-0002_gf225_sf225.png" alt="POLE-0002_obs3_gf225" />
+                    <svg viewBox="0 0 1920 1080" preserveAspectRatio="xMidYMid meet"><rect x="930.73" y="180.57" width="350.55999999999995" height="713.54" fill="none" stroke="#38bdf8" stroke-width="4" stroke-dasharray="10,6" /><line x1="1199.41" y1="245.99" x2="1152.71" y2="897.69" stroke="#facc15" stroke-width="4" /><circle cx="1199.41" cy="245.99" r="8" fill="#22c55e" stroke="#052e16" stroke-width="2" /><circle cx="1152.71" cy="897.69" r="8" fill="#ef4444" stroke="#450a0a" stroke-width="2" /></svg>
+                  </div>
+                  <div class="obs-meta">
+                    <div><b>POLE-0002_obs3_gf225</b> · <span class="tag">manual_annotation</span></div>
+                    <div>Timestamp: 2026-10-09T13:49:44.954 | Drone: DJI M3T</div>
+                    <div>Orient: pitch -27.0°, yaw 110.0° | Alt: 11.524 m</div>
+                    <div>Focal: 24.0mm (dzoom 1.0x) | Calibration: approximate_from_35mm_equiv</div>
+                    <div><b>Method B (Pose+Ground):</b> 8.589 m (±1.136 m) | Skew: 0.1457 m</div>
+                    <div><b>Method C (GPS-Assisted):</b> — | <b>Method A (Pinhole):</b> 6.675 m</div>
+                    <div>Status: <b>valid_experimental_estimate</b> </div>
+                  </div>
+                </div>
+                </div>
+            </section>
+            
+            <section class="asset-group">
+              <h2>last6 / POLE-0001 (11kv_pole)</h2>
+              <div class="agg-bar">
+                <span><b>Method B Median:</b> 8.761 m (std=0.176 m, accepted=3/3)</span>
+                <span><b>Method C Median:</b> — m</span>
+                <span><b>Method D (Multi-View):</b> strict=rejected (base_insufficient_camera_baseline;top_insufficient_camera_baseline), relaxed_diag=— m (baseline=— m, angle=—°)</span>
+                <span><b>Status:</b> approximate_calibration</span>
+              </div>
+              <div class="obs-grid">
+                <div class="obs-card">
+                  <div class="img-box">
+                    <img src="frames/last6_POLE-0001_gf0_sf0.png" alt="POLE-0001_obs1_gf0" />
+                    <svg viewBox="0 0 1920 1080" preserveAspectRatio="xMidYMid meet"><rect x="422.97" y="164.29" width="269.73" height="722.61" fill="none" stroke="#38bdf8" stroke-width="4" stroke-dasharray="10,6" /><line x1="587.55" y1="190.8" x2="572.69" y2="872.22" stroke="#facc15" stroke-width="4" /><circle cx="587.55" cy="190.8" r="8" fill="#22c55e" stroke="#052e16" stroke-width="2" /><circle cx="572.69" cy="872.22" r="8" fill="#ef4444" stroke="#450a0a" stroke-width="2" /></svg>
+                  </div>
+                  <div class="obs-meta">
+                    <div><b>POLE-0001_obs1_gf0</b> · <span class="tag">manual_annotation</span></div>
+                    <div>Timestamp: 2026-10-09T13:49:37.448 | Drone: DJI M3T</div>
+                    <div>Orient: pitch -27.0°, yaw 51.8° | Alt: 11.69 m</div>
+                    <div>Focal: 24.0mm (dzoom 1.0x) | Calibration: approximate_from_35mm_equiv</div>
+                    <div><b>Method B (Pose+Ground):</b> 9.094 m (±1.193 m) | Skew: 1.4119 m</div>
+                    <div><b>Method C (GPS-Assisted):</b> — | <b>Method A (Pinhole):</b> 7.777 m</div>
+                    <div>Status: <b>valid_experimental_estimate</b> </div>
+                  </div>
+                </div>
+                
+                <div class="obs-card">
+                  <div class="img-box">
+                    <img src="frames/last6_POLE-0001_gf30_sf30.png" alt="POLE-0001_obs2_gf30" />
+                    <svg viewBox="0 0 1920 1080" preserveAspectRatio="xMidYMid meet"><rect x="428.65" y="157.75" width="264.64" height="718.6" fill="none" stroke="#38bdf8" stroke-width="4" stroke-dasharray="10,6" /><line x1="588.57" y1="192.92" x2="633.15" y2="774.57" stroke="#facc15" stroke-width="4" /><circle cx="588.57" cy="192.92" r="8" fill="#22c55e" stroke="#052e16" stroke-width="2" /><circle cx="633.15" cy="774.57" r="8" fill="#ef4444" stroke="#450a0a" stroke-width="2" /></svg>
+                  </div>
+                  <div class="obs-meta">
+                    <div><b>POLE-0001_obs2_gf30</b> · <span class="tag">manual_annotation</span></div>
+                    <div>Timestamp: 2026-10-09T13:49:38.446 | Drone: DJI M3T</div>
+                    <div>Orient: pitch -27.0°, yaw 51.8° | Alt: 11.677 m</div>
+                    <div>Focal: 24.0mm (dzoom 1.0x) | Calibration: approximate_from_35mm_equiv</div>
+                    <div><b>Method B (Pose+Ground):</b> 8.691 m (±1.15 m) | Skew: 0.4999 m</div>
+                    <div><b>Method C (GPS-Assisted):</b> — | <b>Method A (Pinhole):</b> 7.556 m</div>
+                    <div>Status: <b>valid_experimental_estimate</b> </div>
+                  </div>
+                </div>
+                
+                <div class="obs-card">
+                  <div class="img-box">
+                    <img src="frames/last6_POLE-0001_gf15_sf15.png" alt="POLE-0001_obs3_gf15" />
+                    <svg viewBox="0 0 1920 1080" preserveAspectRatio="xMidYMid meet"><rect x="424.88" y="159.64" width="267.40999999999997" height="718.4300000000001" fill="none" stroke="#38bdf8" stroke-width="4" stroke-dasharray="10,6" /><line x1="586.18" y1="190.8" x2="630.76" y2="783.06" stroke="#facc15" stroke-width="4" /><circle cx="586.18" cy="190.8" r="8" fill="#22c55e" stroke="#052e16" stroke-width="2" /><circle cx="630.76" cy="783.06" r="8" fill="#ef4444" stroke="#450a0a" stroke-width="2" /></svg>
+                  </div>
+                  <div class="obs-meta">
+                    <div><b>POLE-0001_obs3_gf15</b> · <span class="tag">manual_annotation</span></div>
+                    <div>Timestamp: 2026-10-09T13:49:37.951 | Drone: DJI M3T</div>
+                    <div>Orient: pitch -27.0°, yaw 51.8° | Alt: 11.686 m</div>
+                    <div>Focal: 24.0mm (dzoom 1.0x) | Calibration: approximate_from_35mm_equiv</div>
+                    <div><b>Method B (Pose+Ground):</b> 8.761 m (±1.157 m) | Skew: 0.5225 m</div>
+                    <div><b>Method C (GPS-Assisted):</b> — | <b>Method A (Pinhole):</b> 7.602 m</div>
+                    <div>Status: <b>valid_experimental_estimate</b> </div>
+                  </div>
+                </div>
+                </div>
+            </section>
+            
+            <section class="asset-group">
+              <h2>last6 / POLE-0006 (lt_pole)</h2>
+              <div class="agg-bar">
+                <span><b>Method B Median:</b> 5.962 m (std=0.105 m, accepted=3/3)</span>
+                <span><b>Method C Median:</b> 2.753 m</span>
+                <span><b>Method D (Multi-View):</b> strict=5.079 (valid), relaxed_diag=5.079 m (baseline=11.178 m, angle=20.201°)</span>
+                <span><b>Status:</b> approximate_calibration</span>
+              </div>
+              <div class="obs-grid">
+                <div class="obs-card">
+                  <div class="img-box">
+                    <img src="frames/last6_POLE-0006_gf885_sf104.png" alt="POLE-0006_obs1_gf885" />
+                    <svg viewBox="0 0 1920 1080" preserveAspectRatio="xMidYMid meet"><rect x="1492.79" y="185.99" width="101.00999999999999" height="236.83999999999997" fill="none" stroke="#38bdf8" stroke-width="4" stroke-dasharray="10,6" /><line x1="1567.18" y1="193.41" x2="1499.95" y2="415.41" stroke="#facc15" stroke-width="4" /><circle cx="1567.18" cy="193.41" r="8" fill="#22c55e" stroke="#052e16" stroke-width="2" /><circle cx="1499.95" cy="415.41" r="8" fill="#ef4444" stroke="#450a0a" stroke-width="2" /></svg>
+                  </div>
+                  <div class="obs-meta">
+                    <div><b>POLE-0006_obs1_gf885</b> · <span class="tag">manual_annotation</span></div>
+                    <div>Timestamp: 2026-10-09T13:52:24.760 | Drone: DJI M3T</div>
+                    <div>Orient: pitch -45.2°, yaw 152.1° | Alt: 19.832 m</div>
+                    <div>Focal: 24.0mm (dzoom 1.0x) | Calibration: approximate_from_35mm_equiv</div>
+                    <div><b>Method B (Pose+Ground):</b> 6.121 m (±0.5 m) | Skew: 0.4278 m</div>
+                    <div><b>Method C (GPS-Assisted):</b> — | <b>Method A (Pinhole):</b> 5.277 m</div>
+                    <div>Status: <b>valid_experimental_estimate</b> </div>
+                  </div>
+                </div>
+                
+                <div class="obs-card">
+                  <div class="img-box">
+                    <img src="frames/last6_POLE-0006_gf1049_sf268.png" alt="POLE-0006_obs2_gf1049" />
+                    <svg viewBox="0 0 1920 1080" preserveAspectRatio="xMidYMid meet"><rect x="1638.36" y="666.46" width="139.5400000000002" height="233.42999999999995" fill="none" stroke="#38bdf8" stroke-width="4" stroke-dasharray="10,6" /><line x1="1766.06" y1="678.13" x2="1650.12" y2="896.94" stroke="#facc15" stroke-width="4" /><circle cx="1766.06" cy="678.13" r="8" fill="#22c55e" stroke="#052e16" stroke-width="2" /><circle cx="1650.12" cy="896.94" r="8" fill="#ef4444" stroke="#450a0a" stroke-width="2" /></svg>
+                  </div>
+                  <div class="obs-meta">
+                    <div><b>POLE-0006_obs2_gf1049</b> · <span class="tag">manual_annotation</span></div>
+                    <div>Timestamp: 2026-10-09T13:52:30.232 | Drone: DJI M3T</div>
+                    <div>Orient: pitch -45.0°, yaw 152.1° | Alt: 20.498 m</div>
+                    <div>Focal: 24.0mm (dzoom 1.0x) | Calibration: approximate_from_35mm_equiv</div>
+                    <div><b>Method B (Pose+Ground):</b> 5.867 m (±0.442 m) | Skew: 0.592 m</div>
+                    <div><b>Method C (GPS-Assisted):</b> 2.753 m (±1.038 m) | <b>Method A (Pinhole):</b> 1.612 m</div>
+                    <div>Status: <b>valid_experimental_estimate</b> </div>
+                  </div>
+                </div>
+                
+                <div class="obs-card">
+                  <div class="img-box">
+                    <img src="frames/last6_POLE-0006_gf960_sf179.png" alt="POLE-0006_obs3_gf960" />
+                    <svg viewBox="0 0 1920 1080" preserveAspectRatio="xMidYMid meet"><rect x="1531.37" y="356.77" width="108.44000000000005" height="239.30000000000007" fill="none" stroke="#38bdf8" stroke-width="4" stroke-dasharray="10,6" /><line x1="1620.44" y1="366.94" x2="1539.12" y2="581.43" stroke="#facc15" stroke-width="4" /><circle cx="1620.44" cy="366.94" r="8" fill="#22c55e" stroke="#052e16" stroke-width="2" /><circle cx="1539.12" cy="581.43" r="8" fill="#ef4444" stroke="#450a0a" stroke-width="2" /></svg>
+                  </div>
+                  <div class="obs-meta">
+                    <div><b>POLE-0006_obs3_gf960</b> · <span class="tag">manual_annotation</span></div>
+                    <div>Timestamp: 2026-10-09T13:52:27.262 | Drone: DJI M3T</div>
+                    <div>Orient: pitch -45.0°, yaw 152.1° | Alt: 20.59 m</div>
+                    <div>Focal: 24.0mm (dzoom 1.0x) | Calibration: approximate_from_35mm_equiv</div>
+                    <div><b>Method B (Pose+Ground):</b> 5.962 m (±0.458 m) | Skew: 0.3874 m</div>
+                    <div><b>Method C (GPS-Assisted):</b> — | <b>Method A (Pinhole):</b> 4.396 m</div>
+                    <div>Status: <b>valid_experimental_estimate</b> </div>
+                  </div>
+                </div>
+                </div>
+            </section>
+            
+            <section class="asset-group">
+              <h2>ZP Quarter 2 / POLE-0033 (11kv_pole)</h2>
+              <div class="agg-bar">
+                <span><b>Method B Median:</b> 8.438 m (std=0.032 m, accepted=3/3)</span>
+                <span><b>Method C Median:</b> 4.299 m</span>
+                <span><b>Method D (Multi-View):</b> strict=8.616 (valid), relaxed_diag=8.616 m (baseline=15.66 m, angle=22.766°)</span>
+                <span><b>Status:</b> approximate_calibration</span>
+              </div>
+              <div class="obs-grid">
+                <div class="obs-card">
+                  <div class="img-box">
+                    <img src="frames/zp_quarter_2_POLE-0033_gf2623_sf479.png" alt="POLE-0033_obs1_gf2623" />
+                    <svg viewBox="0 0 1920 1080" preserveAspectRatio="xMidYMid meet"><rect x="920.87" y="349.85" width="98.48000000000002" height="334.80999999999995" fill="none" stroke="#38bdf8" stroke-width="4" stroke-dasharray="10,6" /><line x1="966.36" y1="347.83" x2="975.11" y2="680.43" stroke="#facc15" stroke-width="4" /><circle cx="966.36" cy="347.83" r="8" fill="#22c55e" stroke="#052e16" stroke-width="2" /><circle cx="975.11" cy="680.43" r="8" fill="#ef4444" stroke="#450a0a" stroke-width="2" /></svg>
+                  </div>
+                  <div class="obs-meta">
+                    <div><b>POLE-0033_obs1_gf2623</b> · <span class="tag">manual_annotation</span></div>
+                    <div>Timestamp: 2026-10-20T11:35:05.675 | Drone: DJI M3T</div>
+                    <div>Orient: pitch -41.9°, yaw 58.5° | Alt: 19.937 m</div>
+                    <div>Focal: 24.0mm (dzoom 1.0x) | Calibration: approximate_from_35mm_equiv</div>
+                    <div><b>Method B (Pose+Ground):</b> 8.48 m (±0.651 m) | Skew: 0.219 m</div>
+                    <div><b>Method C (GPS-Assisted):</b> — | <b>Method A (Pinhole):</b> 4.811 m</div>
+                    <div>Status: <b>valid_experimental_estimate</b> </div>
+                  </div>
+                </div>
+                
+                <div class="obs-card">
+                  <div class="img-box">
+                    <img src="frames/zp_quarter_2_POLE-0033_gf2323_sf179.png" alt="POLE-0033_obs2_gf2323" />
+                    <svg viewBox="0 0 1920 1080" preserveAspectRatio="xMidYMid meet"><rect x="859.67" y="234.53" width="78.79000000000008" height="297.11" fill="none" stroke="#38bdf8" stroke-width="4" stroke-dasharray="10,6" /><line x1="894.63" y1="243.83" x2="903.5" y2="525.67" stroke="#facc15" stroke-width="4" /><circle cx="894.63" cy="243.83" r="8" fill="#22c55e" stroke="#052e16" stroke-width="2" /><circle cx="903.5" cy="525.67" r="8" fill="#ef4444" stroke="#450a0a" stroke-width="2" /></svg>
+                  </div>
+                  <div class="obs-meta">
+                    <div><b>POLE-0033_obs2_gf2323</b> · <span class="tag">manual_annotation</span></div>
+                    <div>Timestamp: 2026-10-20T11:34:55.665 | Drone: DJI M3T</div>
+                    <div>Orient: pitch -33.4°, yaw 40.8° | Alt: 19.153 m</div>
+                    <div>Focal: 24.0mm (dzoom 1.0x) | Calibration: approximate_from_35mm_equiv</div>
+                    <div><b>Method B (Pose+Ground):</b> 8.438 m (±0.731 m) | Skew: 0.0086 m</div>
+                    <div><b>Method C (GPS-Assisted):</b> 4.299 m (±0.848 m) | <b>Method A (Pinhole):</b> 3.509 m</div>
+                    <div>Status: <b>valid_experimental_estimate</b> </div>
+                  </div>
+                </div>
+                
+                <div class="obs-card">
+                  <div class="img-box">
+                    <img src="frames/zp_quarter_2_POLE-0033_gf2548_sf404.png" alt="POLE-0033_obs3_gf2548" />
+                    <svg viewBox="0 0 1920 1080" preserveAspectRatio="xMidYMid meet"><rect x="879.48" y="294.62" width="98.02999999999997" height="345.14" fill="none" stroke="#38bdf8" stroke-width="4" stroke-dasharray="10,6" /><line x1="920.76" y1="314.45" x2="934.94" y2="628.95" stroke="#facc15" stroke-width="4" /><circle cx="920.76" cy="314.45" r="8" fill="#22c55e" stroke="#052e16" stroke-width="2" /><circle cx="934.94" cy="628.95" r="8" fill="#ef4444" stroke="#450a0a" stroke-width="2" /></svg>
+                  </div>
+                  <div class="obs-meta">
+                    <div><b>POLE-0033_obs3_gf2548</b> · <span class="tag">manual_annotation</span></div>
+                    <div>Timestamp: 2026-10-20T11:35:03.173 | Drone: DJI M3T</div>
+                    <div>Orient: pitch -38.8°, yaw 56.9° | Alt: 19.954 m</div>
+                    <div>Focal: 24.0mm (dzoom 1.0x) | Calibration: approximate_from_35mm_equiv</div>
+                    <div><b>Method B (Pose+Ground):</b> 8.401 m (±0.656 m) | Skew: 0.1698 m</div>
+                    <div><b>Method C (GPS-Assisted):</b> — | <b>Method A (Pinhole):</b> 5.522 m</div>
+                    <div>Status: <b>valid_experimental_estimate</b> </div>
+                  </div>
+                </div>
+                </div>
+            </section>
+            
+            <section class="asset-group">
+              <h2>ZP Quarter 2 / POLE-0036 (11kv_pole)</h2>
+              <div class="agg-bar">
+                <span><b>Method B Median:</b> 8.057 m (std=0.401 m, accepted=3/3)</span>
+                <span><b>Method C Median:</b> 3.685 m</span>
+                <span><b>Method D (Multi-View):</b> strict=rejected (base_excessive_multi_view_ray_residual;top_excessive_multi_view_ray_residual), relaxed_diag=— m (baseline=— m, angle=—°)</span>
+                <span><b>Status:</b> approximate_calibration</span>
+              </div>
+              <div class="obs-grid">
+                <div class="obs-card">
+                  <div class="img-box">
+                    <img src="frames/zp_quarter_2_POLE-0036_gf2803_sf163.png" alt="POLE-0036_obs1_gf2803" />
+                    <svg viewBox="0 0 1920 1080" preserveAspectRatio="xMidYMid meet"><rect x="780.89" y="124.57" width="92.55000000000007" height="418.66" fill="none" stroke="#38bdf8" stroke-width="4" stroke-dasharray="10,6" /><line x1="830.84" y1="286.43" x2="845.3" y2="525.58" stroke="#facc15" stroke-width="4" /><circle cx="830.84" cy="286.43" r="8" fill="#22c55e" stroke="#052e16" stroke-width="2" /><circle cx="845.3" cy="525.58" r="8" fill="#ef4444" stroke="#450a0a" stroke-width="2" /></svg>
+                  </div>
+                  <div class="obs-meta">
+                    <div><b>POLE-0036_obs1_gf2803</b> · <span class="tag">manual_annotation</span></div>
+                    <div>Timestamp: 2026-10-20T11:35:41.877 | Drone: DJI M3T</div>
+                    <div>Orient: pitch -29.1°, yaw 45.9° | Alt: 19.095 m</div>
+                    <div>Focal: 24.0mm (dzoom 1.0x) | Calibration: approximate_from_35mm_equiv</div>
+                    <div><b>Method B (Pose+Ground):</b> 8.057 m (±0.738 m) | Skew: 0.0603 m</div>
+                    <div><b>Method C (GPS-Assisted):</b> — | <b>Method A (Pinhole):</b> 6.957 m</div>
+                    <div>Status: <b>valid_experimental_estimate</b> </div>
+                  </div>
+                </div>
+                
+                <div class="obs-card">
+                  <div class="img-box">
+                    <img src="frames/zp_quarter_2_POLE-0036_gf3012_sf372.png" alt="POLE-0036_obs2_gf3012" />
+                    <svg viewBox="0 0 1920 1080" preserveAspectRatio="xMidYMid meet"><rect x="582.96" y="8.15" width="126.12" height="301.44" fill="none" stroke="#38bdf8" stroke-width="4" stroke-dasharray="10,6" /><line x1="607.51" y1="7.77" x2="647.77" y2="244.94" stroke="#facc15" stroke-width="4" /><circle cx="607.51" cy="7.77" r="8" fill="#22c55e" stroke="#052e16" stroke-width="2" /><circle cx="647.77" cy="244.94" r="8" fill="#ef4444" stroke="#450a0a" stroke-width="2" /></svg>
+                  </div>
+                  <div class="obs-meta">
+                    <div><b>POLE-0036_obs2_gf3012</b> · <span class="tag">manual_annotation</span></div>
+                    <div>Timestamp: 2026-10-20T11:35:48.867 | Drone: DJI M3T</div>
+                    <div>Orient: pitch -37.8°, yaw 69.3° | Alt: 18.964 m</div>
+                    <div>Focal: 24.0mm (dzoom 1.0x) | Calibration: approximate_from_35mm_equiv</div>
+                    <div><b>Method B (Pose+Ground):</b> 8.25 m (±0.814 m) | Skew: 0.021 m</div>
+                    <div><b>Method C (GPS-Assisted):</b> 3.685 m (±0.567 m) | <b>Method A (Pinhole):</b> 3.841 m</div>
+                    <div>Status: <b>valid_experimental_estimate</b> </div>
+                  </div>
+                </div>
+                
+                <div class="obs-card">
+                  <div class="img-box">
+                    <img src="frames/zp_quarter_2_POLE-0036_gf2818_sf178.png" alt="POLE-0036_obs3_gf2818" />
+                    <svg viewBox="0 0 1920 1080" preserveAspectRatio="xMidYMid meet"><rect x="786.74" y="125.97" width="93.13" height="410.0" fill="none" stroke="#38bdf8" stroke-width="4" stroke-dasharray="10,6" /><line x1="828.36" y1="145.03" x2="835.48" y2="295.56" stroke="#facc15" stroke-width="4" /><circle cx="828.36" cy="145.03" r="8" fill="#22c55e" stroke="#052e16" stroke-width="2" /><circle cx="835.48" cy="295.56" r="8" fill="#ef4444" stroke="#450a0a" stroke-width="2" /></svg>
+                  </div>
+                  <div class="obs-meta">
+                    <div><b>POLE-0036_obs3_gf2818</b> · <span class="tag">manual_annotation</span></div>
+                    <div>Timestamp: 2026-10-20T11:35:42.377 | Drone: DJI M3T</div>
+                    <div>Orient: pitch -29.1°, yaw 45.9° | Alt: 19.087 m</div>
+                    <div>Focal: 24.0mm (dzoom 1.0x) | Calibration: approximate_from_35mm_equiv</div>
+                    <div><b>Method B (Pose+Ground):</b> 7.32 m (±0.873 m) | Skew: 0.0264 m</div>
+                    <div><b>Method C (GPS-Assisted):</b> — | <b>Method A (Pinhole):</b> 7.377 m</div>
+                    <div>Status: <b>valid_experimental_estimate</b> </div>
+                  </div>
+                </div>
+                </div>
+            </section>
+            
+</body>
+</html>

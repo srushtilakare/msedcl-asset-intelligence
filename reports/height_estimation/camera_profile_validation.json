@@ -1,0 +1,82 @@
+{
+  "audit_summary": {
+    "total_unique_srt_focal_zoom_pairs": 5620,
+    "wide_lens_pairs_count": 4305,
+    "wide_implied_base_mm_min": 23.8596,
+    "wide_implied_base_mm_max": 24.1584,
+    "wide_max_abs_diff_from_24_times_dzoom_mm": 0.16,
+    "tele_lens_pairs_count": 1315,
+    "tele_implied_base_mm_min": 157.5962,
+    "tele_implied_base_mm_max": 164.3689,
+    "conclusion": "DJI M3T SRT focal_len ALREADY includes dzoom_ratio (focal_len ~= base_35mm * dzoom_ratio). Multiplying focal_len by dzoom_ratio again would double-count zoom.",
+    "double_counting_bug_fixed_in": "backend/app/engines/geometry/camera_models.py::build_camera_intrinsics & build_intrinsics_from_dji_srt"
+  },
+  "calibration_status": "approximate_from_35mm_equiv (no verified chessboard/factory K or distortion coefficients present in local files)",
+  "sample_derived_intrinsics": {
+    "m3t_wide_1x_1080p_diag35mm": {
+      "width": 1920,
+      "height": 1080,
+      "fx": 1221.953,
+      "fy": 1221.953,
+      "cx": 960.0,
+      "cy": 540.0,
+      "dist_coeffs": [],
+      "calibration_status": "approximate_from_35mm_equiv",
+      "source": "dji_srt_wide_lens:diagonal_35mm",
+      "scale_x": 1.0,
+      "scale_y": 1.0,
+      "dzoom_ratio": 1.0,
+      "focal_length_includes_zoom": true,
+      "equiv_35mm_reference": "diagonal_35mm"
+    },
+    "m3t_wide_1x_1080p_width36mm": {
+      "width": 1920,
+      "height": 1080,
+      "fx": 1280.0,
+      "fy": 1280.0,
+      "cx": 960.0,
+      "cy": 540.0,
+      "dist_coeffs": [],
+      "calibration_status": "approximate_from_35mm_equiv",
+      "source": "dji_srt_wide_lens:width_36mm",
+      "scale_x": 1.0,
+      "scale_y": 1.0,
+      "dzoom_ratio": 1.0,
+      "focal_length_includes_zoom": true,
+      "equiv_35mm_reference": "width_36mm"
+    },
+    "m3t_wide_3_06x_1080p_no_double_zoom": {
+      "width": 1920,
+      "height": 1080,
+      "fx": 3742.2312,
+      "fy": 3742.2312,
+      "cx": 960.0,
+      "cy": 540.0,
+      "dist_coeffs": [],
+      "calibration_status": "approximate_from_35mm_equiv",
+      "source": "dji_srt_wide_lens:diagonal_35mm",
+      "scale_x": 1.0,
+      "scale_y": 1.0,
+      "dzoom_ratio": 3.06,
+      "focal_length_includes_zoom": true,
+      "equiv_35mm_reference": "diagonal_35mm"
+    },
+    "mavic4_28mm_4k_diag35mm": {
+      "width": 3840,
+      "height": 2160,
+      "fx": 2851.2238,
+      "fy": 2851.2238,
+      "cx": 1920.0,
+      "cy": 1080.0,
+      "dist_coeffs": [],
+      "calibration_status": "approximate_from_35mm_equiv",
+      "source": "dji_srt_wide_lens:diagonal_35mm",
+      "scale_x": 1.0,
+      "scale_y": 1.0,
+      "dzoom_ratio": 1.0,
+      "focal_length_includes_zoom": true,
+      "equiv_35mm_reference": "diagonal_35mm"
+    }
+  },
+  "diag35mm_vs_width36mm_fx_ratio": 1.0475
+}

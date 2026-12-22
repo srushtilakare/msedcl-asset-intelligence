@@ -1,0 +1,827 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8" />
+<title>Priority 02 Phase 3 — Automatic Endpoint Comparison Contact Sheet</title>
+<style>
+  body { font-family: system-ui, -apple-system, Segoe UI, sans-serif; background: #0f172a; color: #e2e8f0; margin: 0; padding: 20px; }
+  h1, h2 { margin: 0 0 8px 0; }
+  .legend { background: #1e293b; border: 1px solid #334155; padding: 12px 16px; border-radius: 8px; margin-bottom: 16px; font-size: 13px; }
+  .mono { font-family: ui-monospace, monospace; font-size: 12px; color: #cbd5e1; }
+  table.summary { width: 100%; border-collapse: collapse; margin-bottom: 20px; background: #1e293b; font-size: 12px; }
+  table.summary th, table.summary td { border: 1px solid #334155; padding: 6px 8px; text-align: left; }
+  table.summary th { background: #0b1220; }
+  .asset-group { background: #1e293b; border: 1px solid #334155; border-radius: 8px; padding: 14px; margin-bottom: 18px; }
+  .asset-hdr { display: flex; flex-wrap: wrap; justify-content: space-between; gap: 12px; margin-bottom: 12px; border-bottom: 1px solid #334155; padding-bottom: 10px; }
+  .grid { display: grid; grid-template-columns: repeat(auto-fill, minmax(340px, 1fr)); gap: 12px; }
+  .obs-card { background: #0f172a; border: 1px solid #334155; border-radius: 6px; overflow: hidden; display: flex; flex-direction: column; }
+  .obs-card img { width: 100%; max-height: 320px; object-fit: contain; background: #020617; }
+  .obs-body { padding: 10px; font-size: 12px; display: flex; flex-direction: column; gap: 6px; }
+  table.mini { width: 100%; border-collapse: collapse; font-size: 11px; }
+  table.mini th, table.mini td { border: 1px solid #334155; padding: 3px 5px; }
+  .tag { display: inline-block; padding: 1px 6px; border-radius: 999px; font-size: 10px; font-weight: 600; }
+  .tag.ok { background: #064e3b; color: #6ee7b7; }
+  .tag.warn { background: #78350f; color: #fcd34d; }
+</style>
+</head>
+<body>
+  <h1>Priority 02 — Phase 3: Endpoint Detection &amp; Quality Contact Sheet</h1>
+  <div class="legend">
+    <strong>Overlay Legend:</strong>
+    <span style="color:#4ade80;">&#9679; Green Solid Line/Dots = Manual Endpoints</span> |
+    <span style="color:#38bdf8;">&#9675; Cyan Line/Circles + Fill = GrabCut <code>mask_v3</code> Mask &amp; Endpoints</span> |
+    <span style="color:#fb923c;">&#9633; Orange Squares = <code>contour_v2</code> Endpoints</span> |
+    <span style="color:#facc15;">Yellow Box = RT-DETR Search ROI</span><br/>
+    <span class="mono">Proxy errors compare auto geometry vs manual-endpoint geometry (approx calibration; physical ground truth still pending).</span>
+  </div>
+  <table class="summary">
+    <tr><th>Split Scope</th><th>Method</th><th>Top Err (Mean/Med)</th><th>Base Err (Mean/Med)</th><th>PCK Both (@5%/@10%)</th><th>Proxy Height MAE/RMSE</th><th>Latency</th></tr>
+    <tr><td>all_42_observations</td><td>hough_v1</td><td>32.98 / 20.94</td><td>49.96 / 24.02</td><td>9.5% / 47.6%</td><td>1.066 m (RMSE 1.641 m)</td><td>28.12 ms</td></tr><tr><td>all_42_observations</td><td>contour_v2</td><td>27.52 / 19.32</td><td>35.99 / 17.66</td><td>19.0% / 50.0%</td><td>0.914 m (RMSE 1.482 m)</td><td>97.56 ms</td></tr><tr><td>all_42_observations</td><td>mask_v3</td><td>26.13 / 19.29</td><td>37.29 / 23.38</td><td>16.7% / 42.9%</td><td>0.838 m (RMSE 1.333 m)</td><td>161.58 ms</td></tr><tr><td>deduplicated_10_physical_poles</td><td>hough_v1</td><td>38.39 / 25.41</td><td>60.75 / 59.92</td><td>6.7% / 36.7%</td><td>1.157 m (RMSE 1.778 m)</td><td>34.76 ms</td></tr><tr><td>deduplicated_10_physical_poles</td><td>contour_v2</td><td>30.36 / 21.06</td><td>41.06 / 20.73</td><td>20.0% / 50.0%</td><td>0.873 m (RMSE 1.523 m)</td><td>117.01 ms</td></tr><tr><td>deduplicated_10_physical_poles</td><td>mask_v3</td><td>27.42 / 18.95</td><td>40.99 / 24.3</td><td>20.0% / 46.7%</td><td>0.723 m (RMSE 1.287 m)</td><td>180.93 ms</td></tr><tr><td>site1_dev_ZP_30obs</td><td>hough_v1</td><td>27.86 / 17.8</td><td>34.65 / 19.24</td><td>13.3% / 56.7%</td><td>1.122 m (RMSE 1.78 m)</td><td>16.28 ms</td></tr><tr><td>site1_dev_ZP_30obs</td><td>contour_v2</td><td>25.83 / 14.53</td><td>29.63 / 11.88</td><td>20.0% / 50.0%</td><td>1.036 m (RMSE 1.687 m)</td><td>64.32 ms</td></tr><tr><td>site1_dev_ZP_30obs</td><td>mask_v3</td><td>27.46 / 20.86</td><td>31.14 / 17.45</td><td>10.0% / 40.0%</td><td>0.973 m (RMSE 1.498 m)</td><td>125.23 ms</td></tr><tr><td>site2_unseen_eval_last6_12obs</td><td>hough_v1</td><td>45.79 / 35.91</td><td>88.22 / 73.53</td><td>0.0% / 25.0%</td><td>0.855 m (RMSE 0.953 m)</td><td>57.73 ms</td></tr><tr><td>site2_unseen_eval_last6_12obs</td><td>contour_v2</td><td>31.74 / 27.59</td><td>51.91 / 37.98</td><td>16.7% / 50.0%</td><td>0.608 m (RMSE 0.753 m)</td><td>180.66 ms</td></tr><tr><td>site2_unseen_eval_last6_12obs</td><td>mask_v3</td><td>22.82 / 18.95</td><td>52.64 / 52.03</td><td>33.3% / 50.0%</td><td>0.499 m (RMSE 0.778 m)</td><td>252.47 ms</td></tr>
+  </table>
+  
+            <section class="asset-group">
+              <div class="asset-hdr">
+                <div>
+                  <h2>PHY-01 — ZP Quarter 2 / POLE-0006 (11kv_pole)</h2>
+                  <div class="mono">Split: Site1_Dev_ZP </div>
+                </div>
+                <div class="asset-stats mono">
+                  <div><b>Manual Geometry:</b> H_B=7.274 m (shaft=7.277 m, tilt=0.62°, skew=0.0844 m) | D=7.975 m (methods_agree)</div>
+                  <div><b>Auto mask_v3:</b> H_B=7.421 m | Status: experimental_automatic_estimate | Review: True | Reasons: none</div>
+                </div>
+              </div>
+              <div class="grid">
+            <div class="obs-card">
+              <img src="phase3_overlays/POLE-0006_obs1_gf1199_overlay.jpg" loading="lazy" alt="POLE-0006_obs1_gf1199" />
+              <div class="obs-body">
+                <div><strong>POLE-0006_obs1_gf1199</strong> <span class='tag ok'>unoccluded</span></div>
+                <div class="mono">Manual H_B=7.274 m | span=253.3 px | tilt=3.21°</div>
+                <table class="mini">
+                  <tr><th>Method</th><th>Top Err</th><th>Base Err</th><th>Auto H_B</th><th>ms</th></tr>
+                  <tr><td>hough_v1</td><td>16.6 px</td><td>15.57 px</td><td>8.073</td><td>29.22</td></tr>
+                  <tr><td>contour_v2</td><td>8.17 px</td><td>8.9 px</td><td>7.7</td><td>138.59</td></tr>
+                  <tr><td><b>mask_v3</b></td><td><b>9.54 px</b></td><td><b>6.09 px</b></td><td><b>7.2</b></td><td>93.99</td></tr>
+                </table>
+              </div>
+            </div>
+            
+            <div class="obs-card">
+              <img src="phase3_overlays/POLE-0006_obs2_gf840_overlay.jpg" loading="lazy" alt="POLE-0006_obs2_gf840" />
+              <div class="obs-body">
+                <div><strong>POLE-0006_obs2_gf840</strong> <span class='tag ok'>unoccluded</span></div>
+                <div class="mono">Manual H_B=7.742 m | span=148.46 px | tilt=2.57°</div>
+                <table class="mini">
+                  <tr><th>Method</th><th>Top Err</th><th>Base Err</th><th>Auto H_B</th><th>ms</th></tr>
+                  <tr><td>hough_v1</td><td>11.54 px</td><td>5.29 px</td><td>8.498</td><td>7.66</td></tr>
+                  <tr><td>contour_v2</td><td>7.64 px</td><td>4.56 px</td><td>8.134</td><td>27.55</td></tr>
+                  <tr><td><b>mask_v3</b></td><td><b>1.92 px</b></td><td><b>6.4 px</b></td><td><b>7.421</b></td><td>55.26</td></tr>
+                </table>
+              </div>
+            </div>
+            
+            <div class="obs-card">
+              <img src="phase3_overlays/POLE-0006_obs3_gf1169_overlay.jpg" loading="lazy" alt="POLE-0006_obs3_gf1169" />
+              <div class="obs-body">
+                <div><strong>POLE-0006_obs3_gf1169</strong> <span class='tag ok'>unoccluded</span></div>
+                <div class="mono">Manual H_B=7.084 m | span=254.78 px | tilt=2.39°</div>
+                <table class="mini">
+                  <tr><th>Method</th><th>Top Err</th><th>Base Err</th><th>Auto H_B</th><th>ms</th></tr>
+                  <tr><td>hough_v1</td><td>73.53 px</td><td>22.79 px</td><td>9.153</td><td>17.8</td></tr>
+                  <tr><td>contour_v2</td><td>70.96 px</td><td>12.31 px</td><td>8.952</td><td>74.72</td></tr>
+                  <tr><td><b>mask_v3</b></td><td><b>76.94 px</b></td><td><b>7.35 px</b></td><td><b>8.953</b></td><td>165.1</td></tr>
+                </table>
+              </div>
+            </div>
+            </div>
+            </section>
+            
+            <section class="asset-group">
+              <div class="asset-hdr">
+                <div>
+                  <h2>PHY-02 — ZP Quarter 2 / POLE-0001 (dtc)</h2>
+                  <div class="mono">Split: Site1_Dev_ZP </div>
+                </div>
+                <div class="asset-stats mono">
+                  <div><b>Manual Geometry:</b> H_B=6.137 m (shaft=6.137 m, tilt=0.21°, skew=0.0238 m) | D=6.457 m (methods_agree)</div>
+                  <div><b>Auto mask_v3:</b> H_B=6.408 m | Status: experimental_automatic_estimate | Review: True | Reasons: method_b_d_moderate_discrepancy;occlusion:base_possibly_occluded_by_vegetation</div>
+                </div>
+              </div>
+              <div class="grid">
+            <div class="obs-card">
+              <img src="phase3_overlays/POLE-0001_obs1_gf345_overlay.jpg" loading="lazy" alt="POLE-0001_obs1_gf345" />
+              <div class="obs-body">
+                <div><strong>POLE-0001_obs1_gf345</strong> <span class='tag ok'>unoccluded</span></div>
+                <div class="mono">Manual H_B=6.137 m | span=434.86 px | tilt=0.06°</div>
+                <table class="mini">
+                  <tr><th>Method</th><th>Top Err</th><th>Base Err</th><th>Auto H_B</th><th>ms</th></tr>
+                  <tr><td>hough_v1</td><td>15.76 px</td><td>20.03 px</td><td>6.443</td><td>24.38</td></tr>
+                  <tr><td>contour_v2</td><td>5.06 px</td><td>4.77 px</td><td>6.201</td><td>90.71</td></tr>
+                  <tr><td><b>mask_v3</b></td><td><b>20.68 px</b></td><td><b>24.54 px</b></td><td><b>6.18</b></td><td>183.61</td></tr>
+                </table>
+              </div>
+            </div>
+            
+            <div class="obs-card">
+              <img src="phase3_overlays/POLE-0001_obs2_gf135_overlay.jpg" loading="lazy" alt="POLE-0001_obs2_gf135" />
+              <div class="obs-body">
+                <div><strong>POLE-0001_obs2_gf135</strong> <span class='tag warn'>base_possibly_occluded_by_vegetation</span></div>
+                <div class="mono">Manual H_B=6.383 m | span=296.89 px | tilt=3.25°</div>
+                <table class="mini">
+                  <tr><th>Method</th><th>Top Err</th><th>Base Err</th><th>Auto H_B</th><th>ms</th></tr>
+                  <tr><td>hough_v1</td><td>42.04 px</td><td>26.44 px</td><td>7.162</td><td>21.62</td></tr>
+                  <tr><td>contour_v2</td><td>50.69 px</td><td>6.51 px</td><td>7.215</td><td>84.41</td></tr>
+                  <tr><td><b>mask_v3</b></td><td><b>51.73 px</b></td><td><b>12.76 px</b></td><td><b>7.363</b></td><td>198.38</td></tr>
+                </table>
+              </div>
+            </div>
+            
+            <div class="obs-card">
+              <img src="phase3_overlays/POLE-0001_obs3_gf360_overlay.jpg" loading="lazy" alt="POLE-0001_obs3_gf360" />
+              <div class="obs-body">
+                <div><strong>POLE-0001_obs3_gf360</strong> <span class='tag ok'>unoccluded</span></div>
+                <div class="mono">Manual H_B=6.117 m | span=433.87 px | tilt=3.1°</div>
+                <table class="mini">
+                  <tr><th>Method</th><th>Top Err</th><th>Base Err</th><th>Auto H_B</th><th>ms</th></tr>
+                  <tr><td>hough_v1</td><td>20.62 px</td><td>19.58 px</td><td>6.486</td><td>22.97</td></tr>
+                  <tr><td>contour_v2</td><td>20.41 px</td><td>9.23 px</td><td>6.246</td><td>109.5</td></tr>
+                  <tr><td><b>mask_v3</b></td><td><b>31.65 px</b></td><td><b>7.64 px</b></td><td><b>6.408</b></td><td>128.09</td></tr>
+                </table>
+              </div>
+            </div>
+            </div>
+            </section>
+            
+            <section class="asset-group">
+              <div class="asset-hdr">
+                <div>
+                  <h2>PHY-03 — ZP Quarter 2 / POLE-0015 (33kv_pole)</h2>
+                  <div class="mono">Split: Site1_Dev_ZP <span class='tag warn'>CROSS-SURVEY DUPLICATE CLUSTER</span></div>
+                </div>
+                <div class="asset-stats mono">
+                  <div><b>Manual Geometry:</b> H_B=6.269 m (shaft=6.276 m, tilt=2.71°, skew=0.2964 m) | D=6.905 m (methods_agree)</div>
+                  <div><b>Auto mask_v3:</b> H_B=6.2 m | Status: requires_manual_review | Review: True | Reasons: conflicting_method_b_and_d_heights;large_ray_skew_or_tilted_pole_review;inconsistent_multi_observation_heights;occlusion:base_possibly_occluded_by_vegetation</div>
+                </div>
+              </div>
+              <div class="grid">
+            <div class="obs-card">
+              <img src="phase3_overlays/POLE-0015_obs1_gf1934_overlay.jpg" loading="lazy" alt="POLE-0015_obs1_gf1934" />
+              <div class="obs-body">
+                <div><strong>POLE-0015_obs1_gf1934</strong> <span class='tag warn'>base_possibly_occluded_by_vegetation</span></div>
+                <div class="mono">Manual H_B=5.95 m | span=157.28 px | tilt=10.52°</div>
+                <table class="mini">
+                  <tr><th>Method</th><th>Top Err</th><th>Base Err</th><th>Auto H_B</th><th>ms</th></tr>
+                  <tr><td>hough_v1</td><td>16.17 px</td><td>7.85 px</td><td>6.537</td><td>8.6</td></tr>
+                  <tr><td>contour_v2</td><td>24.61 px</td><td>24.88 px</td><td>6.599</td><td>37.99</td></tr>
+                  <tr><td><b>mask_v3</b></td><td><b>21.03 px</b></td><td><b>24.86 px</b></td><td><b>6.2</b></td><td>138.03</td></tr>
+                </table>
+              </div>
+            </div>
+            
+            <div class="obs-card">
+              <img src="phase3_overlays/POLE-0015_obs2_gf2143_overlay.jpg" loading="lazy" alt="POLE-0015_obs2_gf2143" />
+              <div class="obs-body">
+                <div><strong>POLE-0015_obs2_gf2143</strong> <span class='tag ok'>unoccluded</span></div>
+                <div class="mono">Manual H_B=7.52 m | span=205.08 px | tilt=2.93°</div>
+                <table class="mini">
+                  <tr><th>Method</th><th>Top Err</th><th>Base Err</th><th>Auto H_B</th><th>ms</th></tr>
+                  <tr><td>hough_v1</td><td>12.0 px</td><td>18.9 px</td><td>7.972</td><td>15.37</td></tr>
+                  <tr><td>contour_v2</td><td>14.46 px</td><td>10.59 px</td><td>7.79</td><td>48.87</td></tr>
+                  <tr><td><b>mask_v3</b></td><td><b>18.46 px</b></td><td><b>17.47 px</b></td><td><b>8.151</b></td><td>107.57</td></tr>
+                </table>
+              </div>
+            </div>
+            
+            <div class="obs-card">
+              <img src="phase3_overlays/POLE-0015_obs3_gf1949_overlay.jpg" loading="lazy" alt="POLE-0015_obs3_gf1949" />
+              <div class="obs-body">
+                <div><strong>POLE-0015_obs3_gf1949</strong> <span class='tag warn'>base_possibly_occluded_by_vegetation</span></div>
+                <div class="mono">Manual H_B=6.269 m | span=165.09 px | tilt=4.87°</div>
+                <table class="mini">
+                  <tr><th>Method</th><th>Top Err</th><th>Base Err</th><th>Auto H_B</th><th>ms</th></tr>
+                  <tr><td>hough_v1</td><td>12.94 px</td><td>8.13 px</td><td>6.856</td><td>10.56</td></tr>
+                  <tr><td>contour_v2</td><td>13.94 px</td><td>10.08 px</td><td>6.532</td><td>38.75</td></tr>
+                  <tr><td><b>mask_v3</b></td><td><b>12.02 px</b></td><td><b>15.43 px</b></td><td><b>5.788</b></td><td>132.13</td></tr>
+                </table>
+              </div>
+            </div>
+            </div>
+            </section>
+            
+            <section class="asset-group">
+              <div class="asset-hdr">
+                <div>
+                  <h2>PHY-04 — ZP Quarter 2 / POLE-0004 (11kv_pole)</h2>
+                  <div class="mono">Split: Site1_Dev_ZP </div>
+                </div>
+                <div class="asset-stats mono">
+                  <div><b>Manual Geometry:</b> H_B=5.698 m (shaft=5.863 m, tilt=13.04°, skew=1.2423 m) | D=5.764 m (methods_agree)</div>
+                  <div><b>Auto mask_v3:</b> H_B=5.492 m | Status: experimental_automatic_estimate | Review: True | Reasons: large_ray_skew_or_tilted_pole_review;occlusion:base_possibly_occluded_by_vegetation;occlusion:top_near_dense_vegetation</div>
+                </div>
+              </div>
+              <div class="grid">
+            <div class="obs-card">
+              <img src="phase3_overlays/POLE-0004_obs1_gf705_overlay.jpg" loading="lazy" alt="POLE-0004_obs1_gf705" />
+              <div class="obs-body">
+                <div><strong>POLE-0004_obs1_gf705</strong> <span class='tag warn'>base_possibly_occluded_by_vegetation;top_near_dense_vegetation</span></div>
+                <div class="mono">Manual H_B=5.761 m | span=339.35 px | tilt=0.84°</div>
+                <table class="mini">
+                  <tr><th>Method</th><th>Top Err</th><th>Base Err</th><th>Auto H_B</th><th>ms</th></tr>
+                  <tr><td>hough_v1</td><td>27.44 px</td><td>70.3 px</td><td>6.309</td><td>48.23</td></tr>
+                  <tr><td>contour_v2</td><td>32.45 px</td><td>66.8 px</td><td>5.903</td><td>79.32</td></tr>
+                  <tr><td><b>mask_v3</b></td><td><b>28.09 px</b></td><td><b>72.17 px</b></td><td><b>5.307</b></td><td>155.5</td></tr>
+                </table>
+              </div>
+            </div>
+            
+            <div class="obs-card">
+              <img src="phase3_overlays/POLE-0004_obs2_gf585_overlay.jpg" loading="lazy" alt="POLE-0004_obs2_gf585" />
+              <div class="obs-body">
+                <div><strong>POLE-0004_obs2_gf585</strong> <span class='tag warn'>base_possibly_occluded_by_vegetation</span></div>
+                <div class="mono">Manual H_B=5.362 m | span=232.6 px | tilt=5.11°</div>
+                <table class="mini">
+                  <tr><th>Method</th><th>Top Err</th><th>Base Err</th><th>Auto H_B</th><th>ms</th></tr>
+                  <tr><td>hough_v1</td><td>32.68 px</td><td>58.99 px</td><td>5.896</td><td>17.33</td></tr>
+                  <tr><td>contour_v2</td><td>11.9 px</td><td>34.9 px</td><td>5.774</td><td>64.89</td></tr>
+                  <tr><td><b>mask_v3</b></td><td><b>7.65 px</b></td><td><b>35.19 px</b></td><td><b>5.492</b></td><td>159.15</td></tr>
+                </table>
+              </div>
+            </div>
+            
+            <div class="obs-card">
+              <img src="phase3_overlays/POLE-0004_obs3_gf675_overlay.jpg" loading="lazy" alt="POLE-0004_obs3_gf675" />
+              <div class="obs-body">
+                <div><strong>POLE-0004_obs3_gf675</strong> <span class='tag warn'>base_possibly_occluded_by_vegetation;top_near_dense_vegetation</span></div>
+                <div class="mono">Manual H_B=5.698 m | span=314.21 px | tilt=9.4°</div>
+                <table class="mini">
+                  <tr><th>Method</th><th>Top Err</th><th>Base Err</th><th>Auto H_B</th><th>ms</th></tr>
+                  <tr><td>hough_v1</td><td>24.81 px</td><td>67.42 px</td><td>6.223</td><td>22.78</td></tr>
+                  <tr><td>contour_v2</td><td>18.24 px</td><td>31.24 px</td><td>6.071</td><td>74.42</td></tr>
+                  <tr><td><b>mask_v3</b></td><td><b>15.18 px</b></td><td><b>32.34 px</b></td><td><b>5.861</b></td><td>154.01</td></tr>
+                </table>
+              </div>
+            </div>
+            </div>
+            </section>
+            
+            <section class="asset-group">
+              <div class="asset-hdr">
+                <div>
+                  <h2>PHY-05 — zp / POLE-0010 (uncategorized)</h2>
+                  <div class="mono">Split: Site1_Dev_ZP <span class='tag warn'>CROSS-SURVEY DUPLICATE CLUSTER</span></div>
+                </div>
+                <div class="asset-stats mono">
+                  <div><b>Manual Geometry:</b> H_B=8.615 m (shaft=8.617 m, tilt=0.98°, skew=0.1469 m) | D=8.634 m (methods_agree)</div>
+                  <div><b>Auto mask_v3:</b> H_B=8.773 m | Status: experimental_automatic_estimate | Review: True | Reasons: large_ray_skew_or_tilted_pole_review;occlusion:base_possibly_occluded_by_vegetation</div>
+                </div>
+              </div>
+              <div class="grid">
+            <div class="obs-card">
+              <img src="phase3_overlays/POLE-0010_obs1_gf837_overlay.jpg" loading="lazy" alt="POLE-0010_obs1_gf837" />
+              <div class="obs-body">
+                <div><strong>POLE-0010_obs1_gf837</strong> <span class='tag warn'>base_possibly_occluded_by_vegetation</span></div>
+                <div class="mono">Manual H_B=8.387 m | span=326.4 px | tilt=3.26°</div>
+                <table class="mini">
+                  <tr><th>Method</th><th>Top Err</th><th>Base Err</th><th>Auto H_B</th><th>ms</th></tr>
+                  <tr><td>hough_v1</td><td>19.01 px</td><td>22.57 px</td><td>8.885</td><td>21.66</td></tr>
+                  <tr><td>contour_v2</td><td>8.85 px</td><td>8.57 px</td><td>8.651</td><td>87.04</td></tr>
+                  <tr><td><b>mask_v3</b></td><td><b>17.58 px</b></td><td><b>11.16 px</b></td><td><b>7.836</b></td><td>126.32</td></tr>
+                </table>
+              </div>
+            </div>
+            
+            <div class="obs-card">
+              <img src="phase3_overlays/POLE-0010_obs2_gf546_overlay.jpg" loading="lazy" alt="POLE-0010_obs2_gf546" />
+              <div class="obs-body">
+                <div><strong>POLE-0010_obs2_gf546</strong> <span class='tag warn'>base_possibly_occluded_by_vegetation</span></div>
+                <div class="mono">Manual H_B=8.741 m | span=293.94 px | tilt=3.16°</div>
+                <table class="mini">
+                  <tr><th>Method</th><th>Top Err</th><th>Base Err</th><th>Auto H_B</th><th>ms</th></tr>
+                  <tr><td>hough_v1</td><td>13.23 px</td><td>21.38 px</td><td>9.412</td><td>13.04</td></tr>
+                  <tr><td>contour_v2</td><td>3.36 px</td><td>20.17 px</td><td>9.11</td><td>57.19</td></tr>
+                  <tr><td><b>mask_v3</b></td><td><b>13.67 px</b></td><td><b>24.06 px</b></td><td><b>8.773</b></td><td>111.77</td></tr>
+                </table>
+              </div>
+            </div>
+            
+            <div class="obs-card">
+              <img src="phase3_overlays/POLE-0010_obs3_gf786_overlay.jpg" loading="lazy" alt="POLE-0010_obs3_gf786" />
+              <div class="obs-body">
+                <div><strong>POLE-0010_obs3_gf786</strong> <span class='tag warn'>base_possibly_occluded_by_vegetation</span></div>
+                <div class="mono">Manual H_B=8.615 m | span=328.08 px | tilt=9.41°</div>
+                <table class="mini">
+                  <tr><th>Method</th><th>Top Err</th><th>Base Err</th><th>Auto H_B</th><th>ms</th></tr>
+                  <tr><td>hough_v1</td><td>39.97 px</td><td>10.82 px</td><td>9.564</td><td>20.15</td></tr>
+                  <tr><td>contour_v2</td><td>47.95 px</td><td>14.36 px</td><td>9.276</td><td>80.79</td></tr>
+                  <tr><td><b>mask_v3</b></td><td><b>59.07 px</b></td><td><b>22.69 px</b></td><td><b>9.168</b></td><td>126.45</td></tr>
+                </table>
+              </div>
+            </div>
+            </div>
+            </section>
+            
+            <section class="asset-group">
+              <div class="asset-hdr">
+                <div>
+                  <h2>PHY-03 — zp / POLE-0002 (uncategorized)</h2>
+                  <div class="mono">Split: Site1_Dev_ZP <span class='tag warn'>CROSS-SURVEY DUPLICATE CLUSTER</span></div>
+                </div>
+                <div class="asset-stats mono">
+                  <div><b>Manual Geometry:</b> H_B=7.329 m (shaft=7.334 m, tilt=2.27°, skew=0.2578 m) | D=6.132 m (moderate_discrepancy)</div>
+                  <div><b>Auto mask_v3:</b> H_B=8.697 m | Status: experimental_automatic_estimate | Review: True | Reasons: method_b_d_moderate_discrepancy</div>
+                </div>
+              </div>
+              <div class="grid">
+            <div class="obs-card">
+              <img src="phase3_overlays/POLE-0002_obs1_gf123_overlay.jpg" loading="lazy" alt="POLE-0002_obs1_gf123" />
+              <div class="obs-body">
+                <div><strong>POLE-0002_obs1_gf123</strong> <span class='tag ok'>unoccluded</span></div>
+                <div class="mono">Manual H_B=7.329 m | span=203.47 px | tilt=5.14°</div>
+                <table class="mini">
+                  <tr><th>Method</th><th>Top Err</th><th>Base Err</th><th>Auto H_B</th><th>ms</th></tr>
+                  <tr><td>hough_v1</td><td>15.26 px</td><td>47.21 px</td><td>9.137</td><td>13.34</td></tr>
+                  <tr><td>contour_v2</td><td>14.6 px</td><td>53.92 px</td><td>9.194</td><td>45.07</td></tr>
+                  <tr><td><b>mask_v3</b></td><td><b>9.75 px</b></td><td><b>53.69 px</b></td><td><b>8.697</b></td><td>109.82</td></tr>
+                </table>
+              </div>
+            </div>
+            
+            <div class="obs-card">
+              <img src="phase3_overlays/POLE-0002_obs2_gf228_overlay.jpg" loading="lazy" alt="POLE-0002_obs2_gf228" />
+              <div class="obs-body">
+                <div><strong>POLE-0002_obs2_gf228</strong> <span class='tag ok'>unoccluded</span></div>
+                <div class="mono">Manual H_B=7.777 m | span=207.77 px | tilt=3.23°</div>
+                <table class="mini">
+                  <tr><th>Method</th><th>Top Err</th><th>Base Err</th><th>Auto H_B</th><th>ms</th></tr>
+                  <tr><td>hough_v1</td><td>72.63 px</td><td>13.35 px</td><td>9.863</td><td>12.25</td></tr>
+                  <tr><td>contour_v2</td><td>59.97 px</td><td>5.76 px</td><td>9.501</td><td>54.4</td></tr>
+                  <tr><td><b>mask_v3</b></td><td><b>45.24 px</b></td><td><b>14.01 px</b></td><td><b>8.657</b></td><td>104.95</td></tr>
+                </table>
+              </div>
+            </div>
+            
+            <div class="obs-card">
+              <img src="phase3_overlays/POLE-0002_obs3_gf90_overlay.jpg" loading="lazy" alt="POLE-0002_obs3_gf90" />
+              <div class="obs-body">
+                <div><strong>POLE-0002_obs3_gf90</strong> <span class='tag ok'>unoccluded</span></div>
+                <div class="mono">Manual H_B=5.447 m | span=144.65 px | tilt=0.37°</div>
+                <table class="mini">
+                  <tr><th>Method</th><th>Top Err</th><th>Base Err</th><th>Auto H_B</th><th>ms</th></tr>
+                  <tr><td>hough_v1</td><td>21.25 px</td><td>89.39 px</td><td>8.69</td><td>9.35</td></tr>
+                  <tr><td>contour_v2</td><td>20.71 px</td><td>93.25 px</td><td>8.614</td><td>41.94</td></tr>
+                  <tr><td><b>mask_v3</b></td><td><b>27.46 px</b></td><td><b>92.85 px</b></td><td><b>8.862</b></td><td>110.06</td></tr>
+                </table>
+              </div>
+            </div>
+            </div>
+            </section>
+            
+            <section class="asset-group">
+              <div class="asset-hdr">
+                <div>
+                  <h2>PHY-03 — zp / POLE-0003 (uncategorized)</h2>
+                  <div class="mono">Split: Site1_Dev_ZP <span class='tag warn'>CROSS-SURVEY DUPLICATE CLUSTER</span></div>
+                </div>
+                <div class="asset-stats mono">
+                  <div><b>Manual Geometry:</b> H_B=7.623 m (shaft=7.631 m, tilt=2.19°, skew=0.2893 m) | D=REJ m (method_d_unavailable_or_rejected)</div>
+                  <div><b>Auto mask_v3:</b> H_B=6.593 m | Status: experimental_automatic_estimate | Review: True | Reasons: method_d:base_insufficient_camera_baseline;method_d:top_insufficient_camera_baseline;occlusion:base_possibly_occluded_by_vegetation</div>
+                </div>
+              </div>
+              <div class="grid">
+            <div class="obs-card">
+              <img src="phase3_overlays/POLE-0003_obs1_gf372_overlay.jpg" loading="lazy" alt="POLE-0003_obs1_gf372" />
+              <div class="obs-body">
+                <div><strong>POLE-0003_obs1_gf372</strong> <span class='tag ok'>unoccluded</span></div>
+                <div class="mono">Manual H_B=7.653 m | span=209.38 px | tilt=3.09°</div>
+                <table class="mini">
+                  <tr><th>Method</th><th>Top Err</th><th>Base Err</th><th>Auto H_B</th><th>ms</th></tr>
+                  <tr><td>hough_v1</td><td>4.43 px</td><td>11.32 px</td><td>7.953</td><td>9.51</td></tr>
+                  <tr><td>contour_v2</td><td>3.54 px</td><td>1.49 px</td><td>7.795</td><td>38.34</td></tr>
+                  <tr><td><b>mask_v3</b></td><td><b>2.05 px</b></td><td><b>10.16 px</b></td><td><b>7.385</b></td><td>101.59</td></tr>
+                </table>
+              </div>
+            </div>
+            
+            <div class="obs-card">
+              <img src="phase3_overlays/POLE-0003_obs2_gf360_overlay.jpg" loading="lazy" alt="POLE-0003_obs2_gf360" />
+              <div class="obs-body">
+                <div><strong>POLE-0003_obs2_gf360</strong> <span class='tag ok'>unoccluded</span></div>
+                <div class="mono">Manual H_B=7.623 m | span=208.67 px | tilt=3.32°</div>
+                <table class="mini">
+                  <tr><th>Method</th><th>Top Err</th><th>Base Err</th><th>Auto H_B</th><th>ms</th></tr>
+                  <tr><td>hough_v1</td><td>8.96 px</td><td>8.53 px</td><td>7.662</td><td>10.13</td></tr>
+                  <tr><td>contour_v2</td><td>13.37 px</td><td>3.7 px</td><td>7.369</td><td>36.38</td></tr>
+                  <tr><td><b>mask_v3</b></td><td><b>24.74 px</b></td><td><b>9.26 px</b></td><td><b>6.593</b></td><td>90.0</td></tr>
+                </table>
+              </div>
+            </div>
+            
+            <div class="obs-card">
+              <img src="phase3_overlays/POLE-0003_obs3_gf309_overlay.jpg" loading="lazy" alt="POLE-0003_obs3_gf309" />
+              <div class="obs-body">
+                <div><strong>POLE-0003_obs3_gf309</strong> <span class='tag warn'>base_possibly_occluded_by_vegetation</span></div>
+                <div class="mono">Manual H_B=7.581 m | span=205.86 px | tilt=0.58°</div>
+                <table class="mini">
+                  <tr><th>Method</th><th>Top Err</th><th>Base Err</th><th>Auto H_B</th><th>ms</th></tr>
+                  <tr><td>hough_v1</td><td>4.04 px</td><td>7.09 px</td><td>7.703</td><td>9.24</td></tr>
+                  <tr><td>contour_v2</td><td>11.32 px</td><td>46.09 px</td><td>5.755</td><td>45.29</td></tr>
+                  <tr><td><b>mask_v3</b></td><td><b>18.22 px</b></td><td><b>54.14 px</b></td><td><b>5.199</b></td><td>82.74</td></tr>
+                </table>
+              </div>
+            </div>
+            </div>
+            </section>
+            
+            <section class="asset-group">
+              <div class="asset-hdr">
+                <div>
+                  <h2>PHY-03 — zp / POLE-0006 (uncategorized)</h2>
+                  <div class="mono">Split: Site1_Dev_ZP <span class='tag warn'>CROSS-SURVEY DUPLICATE CLUSTER</span></div>
+                </div>
+                <div class="asset-stats mono">
+                  <div><b>Manual Geometry:</b> H_B=7.534 m (shaft=7.545 m, tilt=2.99°, skew=0.3941 m) | D=REJ m (method_d_unavailable_or_rejected)</div>
+                  <div><b>Auto mask_v3:</b> H_B=7.099 m | Status: experimental_automatic_estimate | Review: True | Reasons: method_d:base_insufficient_camera_baseline;method_d:top_insufficient_camera_baseline</div>
+                </div>
+              </div>
+              <div class="grid">
+            <div class="obs-card">
+              <img src="phase3_overlays/POLE-0006_obs1_gf258_overlay.jpg" loading="lazy" alt="POLE-0006_obs1_gf258" />
+              <div class="obs-body">
+                <div><strong>POLE-0006_obs1_gf258</strong> <span class='tag ok'>unoccluded</span></div>
+                <div class="mono">Manual H_B=7.494 m | span=205.33 px | tilt=3.33°</div>
+                <table class="mini">
+                  <tr><th>Method</th><th>Top Err</th><th>Base Err</th><th>Auto H_B</th><th>ms</th></tr>
+                  <tr><td>hough_v1</td><td>9.53 px</td><td>11.64 px</td><td>7.349</td><td>8.56</td></tr>
+                  <tr><td>contour_v2</td><td>12.99 px</td><td>11.45 px</td><td>7.584</td><td>35.29</td></tr>
+                  <tr><td><b>mask_v3</b></td><td><b>16.14 px</b></td><td><b>11.01 px</b></td><td><b>7.651</b></td><td>173.94</td></tr>
+                </table>
+              </div>
+            </div>
+            
+            <div class="obs-card">
+              <img src="phase3_overlays/POLE-0006_obs2_gf267_overlay.jpg" loading="lazy" alt="POLE-0006_obs2_gf267" />
+              <div class="obs-body">
+                <div><strong>POLE-0006_obs2_gf267</strong> <span class='tag ok'>unoccluded</span></div>
+                <div class="mono">Manual H_B=7.534 m | span=206.98 px | tilt=2.87°</div>
+                <table class="mini">
+                  <tr><th>Method</th><th>Top Err</th><th>Base Err</th><th>Auto H_B</th><th>ms</th></tr>
+                  <tr><td>hough_v1</td><td>9.38 px</td><td>13.13 px</td><td>7.315</td><td>13.64</td></tr>
+                  <tr><td>contour_v2</td><td>14.37 px</td><td>3.52 px</td><td>7.153</td><td>44.67</td></tr>
+                  <tr><td><b>mask_v3</b></td><td><b>24.77 px</b></td><td><b>9.07 px</b></td><td><b>7.099</b></td><td>107.45</td></tr>
+                </table>
+              </div>
+            </div>
+            
+            <div class="obs-card">
+              <img src="phase3_overlays/POLE-0006_obs3_gf264_overlay.jpg" loading="lazy" alt="POLE-0006_obs3_gf264" />
+              <div class="obs-body">
+                <div><strong>POLE-0006_obs3_gf264</strong> <span class='tag ok'>unoccluded</span></div>
+                <div class="mono">Manual H_B=7.56 m | span=208.04 px | tilt=6.01°</div>
+                <table class="mini">
+                  <tr><th>Method</th><th>Top Err</th><th>Base Err</th><th>Auto H_B</th><th>ms</th></tr>
+                  <tr><td>hough_v1</td><td>15.45 px</td><td>15.2 px</td><td>7.278</td><td>7.74</td></tr>
+                  <tr><td>contour_v2</td><td>20.51 px</td><td>4.34 px</td><td>6.989</td><td>38.53</td></tr>
+                  <tr><td><b>mask_v3</b></td><td><b>29.22 px</b></td><td><b>10.3 px</b></td><td><b>6.36</b></td><td>94.24</td></tr>
+                </table>
+              </div>
+            </div>
+            </div>
+            </section>
+            
+            <section class="asset-group">
+              <div class="asset-hdr">
+                <div>
+                  <h2>PHY-06 — last6 / POLE-0008 (lt_pole)</h2>
+                  <div class="mono">Split: Site2_Eval_AgrasenHT </div>
+                </div>
+                <div class="asset-stats mono">
+                  <div><b>Manual Geometry:</b> H_B=10.031 m (shaft=10.039 m, tilt=2.32°, skew=0.4056 m) | D=REJ m (method_d_unavailable_or_rejected)</div>
+                  <div><b>Auto mask_v3:</b> H_B=9.297 m | Status: requires_manual_review | Review: True | Reasons: method_d:physically_inconsistent_pole_tilt;large_ray_skew_or_tilted_pole_review;inconsistent_multi_observation_heights;occlusion:base_possibly_occluded_by_vegetation;occlusion:top_near_dense_vegetation</div>
+                </div>
+              </div>
+              <div class="grid">
+            <div class="obs-card">
+              <img src="phase3_overlays/POLE-0008_obs1_gf1394_overlay.jpg" loading="lazy" alt="POLE-0008_obs1_gf1394" />
+              <div class="obs-body">
+                <div><strong>POLE-0008_obs1_gf1394</strong> <span class='tag warn'>base_possibly_occluded_by_vegetation;top_near_dense_vegetation</span></div>
+                <div class="mono">Manual H_B=10.145 m | span=420.37 px | tilt=3.05°</div>
+                <table class="mini">
+                  <tr><th>Method</th><th>Top Err</th><th>Base Err</th><th>Auto H_B</th><th>ms</th></tr>
+                  <tr><td>hough_v1</td><td>27.26 px</td><td>74.69 px</td><td>FAIL</td><td>67.54</td></tr>
+                  <tr><td>contour_v2</td><td>13.12 px</td><td>27.68 px</td><td>10.791</td><td>243.84</td></tr>
+                  <tr><td><b>mask_v3</b></td><td><b>15.31 px</b></td><td><b>4.63 px</b></td><td><b>9.833</b></td><td>270.41</td></tr>
+                </table>
+              </div>
+            </div>
+            
+            <div class="obs-card">
+              <img src="phase3_overlays/POLE-0008_obs2_gf1304_overlay.jpg" loading="lazy" alt="POLE-0008_obs2_gf1304" />
+              <div class="obs-body">
+                <div><strong>POLE-0008_obs2_gf1304</strong> <span class='tag ok'>unoccluded</span></div>
+                <div class="mono">Manual H_B=9.432 m | span=349.77 px | tilt=8.2°</div>
+                <table class="mini">
+                  <tr><th>Method</th><th>Top Err</th><th>Base Err</th><th>Auto H_B</th><th>ms</th></tr>
+                  <tr><td>hough_v1</td><td>26.0 px</td><td>124.35 px</td><td>7.639</td><td>13.89</td></tr>
+                  <tr><td>contour_v2</td><td>22.57 px</td><td>113.89 px</td><td>7.518</td><td>74.22</td></tr>
+                  <tr><td><b>mask_v3</b></td><td><b>18.98 px</b></td><td><b>114.87 px</b></td><td><b>7.087</b></td><td>142.45</td></tr>
+                </table>
+              </div>
+            </div>
+            
+            <div class="obs-card">
+              <img src="phase3_overlays/POLE-0008_obs3_gf1334_overlay.jpg" loading="lazy" alt="POLE-0008_obs3_gf1334" />
+              <div class="obs-body">
+                <div><strong>POLE-0008_obs3_gf1334</strong> <span class='tag warn'>top_near_dense_vegetation</span></div>
+                <div class="mono">Manual H_B=10.031 m | span=400.18 px | tilt=7.36°</div>
+                <table class="mini">
+                  <tr><th>Method</th><th>Top Err</th><th>Base Err</th><th>Auto H_B</th><th>ms</th></tr>
+                  <tr><td>hough_v1</td><td>24.21 px</td><td>70.62 px</td><td>9.514</td><td>18.54</td></tr>
+                  <tr><td>contour_v2</td><td>42.25 px</td><td>48.28 px</td><td>9.796</td><td>74.59</td></tr>
+                  <tr><td><b>mask_v3</b></td><td><b>27.15 px</b></td><td><b>49.74 px</b></td><td><b>9.297</b></td><td>154.42</td></tr>
+                </table>
+              </div>
+            </div>
+            </div>
+            </section>
+            
+            <section class="asset-group">
+              <div class="asset-hdr">
+                <div>
+                  <h2>PHY-07 — last6 / POLE-0002 (dtc)</h2>
+                  <div class="mono">Split: Site2_Eval_AgrasenHT </div>
+                </div>
+                <div class="asset-stats mono">
+                  <div><b>Manual Geometry:</b> H_B=8.669 m (shaft=8.669 m, tilt=0.97°, skew=0.1457 m) | D=REJ m (method_d_unavailable_or_rejected)</div>
+                  <div><b>Auto mask_v3:</b> H_B=8.766 m | Status: experimental_automatic_estimate | Review: True | Reasons: method_d:base_insufficient_camera_baseline;method_d:top_insufficient_camera_baseline;large_ray_skew_or_tilted_pole_review;occlusion:top_near_dense_vegetation</div>
+                </div>
+              </div>
+              <div class="grid">
+            <div class="obs-card">
+              <img src="phase3_overlays/POLE-0002_obs1_gf270_overlay.jpg" loading="lazy" alt="POLE-0002_obs1_gf270" />
+              <div class="obs-body">
+                <div><strong>POLE-0002_obs1_gf270</strong> <span class='tag warn'>top_near_dense_vegetation</span></div>
+                <div class="mono">Manual H_B=8.669 m | span=649.67 px | tilt=0.01°</div>
+                <table class="mini">
+                  <tr><th>Method</th><th>Top Err</th><th>Base Err</th><th>Auto H_B</th><th>ms</th></tr>
+                  <tr><td>hough_v1</td><td>84.06 px</td><td>174.45 px</td><td>FAIL</td><td>123.1</td></tr>
+                  <tr><td>contour_v2</td><td>58.71 px</td><td>21.3 px</td><td>9.273</td><td>412.16</td></tr>
+                  <tr><td><b>mask_v3</b></td><td><b>3.56 px</b></td><td><b>28.8 px</b></td><td><b>8.766</b></td><td>422.93</td></tr>
+                </table>
+              </div>
+            </div>
+            
+            <div class="obs-card">
+              <img src="phase3_overlays/POLE-0002_obs2_gf150_overlay.jpg" loading="lazy" alt="POLE-0002_obs2_gf150" />
+              <div class="obs-body">
+                <div><strong>POLE-0002_obs2_gf150</strong> <span class='tag ok'>unoccluded</span></div>
+                <div class="mono">Manual H_B=8.705 m | span=723.24 px | tilt=7.74°</div>
+                <table class="mini">
+                  <tr><th>Method</th><th>Top Err</th><th>Base Err</th><th>Auto H_B</th><th>ms</th></tr>
+                  <tr><td>hough_v1</td><td>44.55 px</td><td>65.81 px</td><td>9.135</td><td>77.65</td></tr>
+                  <tr><td>contour_v2</td><td>23.52 px</td><td>62.56 px</td><td>8.9</td><td>232.34</td></tr>
+                  <tr><td><b>mask_v3</b></td><td><b>26.03 px</b></td><td><b>75.09 px</b></td><td><b>8.245</b></td><td>279.32</td></tr>
+                </table>
+              </div>
+            </div>
+            
+            <div class="obs-card">
+              <img src="phase3_overlays/POLE-0002_obs3_gf225_overlay.jpg" loading="lazy" alt="POLE-0002_obs3_gf225" />
+              <div class="obs-body">
+                <div><strong>POLE-0002_obs3_gf225</strong> <span class='tag ok'>unoccluded</span></div>
+                <div class="mono">Manual H_B=8.589 m | span=653.37 px | tilt=0.06°</div>
+                <table class="mini">
+                  <tr><th>Method</th><th>Top Err</th><th>Base Err</th><th>Auto H_B</th><th>ms</th></tr>
+                  <tr><td>hough_v1</td><td>100.58 px</td><td>72.38 px</td><td>9.5</td><td>134.53</td></tr>
+                  <tr><td>contour_v2</td><td>67.1 px</td><td>15.16 px</td><td>9.231</td><td>323.05</td></tr>
+                  <tr><td><b>mask_v3</b></td><td><b>95.63 px</b></td><td><b>54.33 px</b></td><td><b>9.337</b></td><td>431.97</td></tr>
+                </table>
+              </div>
+            </div>
+            </div>
+            </section>
+            
+            <section class="asset-group">
+              <div class="asset-hdr">
+                <div>
+                  <h2>PHY-08 — last6 / POLE-0001 (11kv_pole)</h2>
+                  <div class="mono">Split: Site2_Eval_AgrasenHT </div>
+                </div>
+                <div class="asset-stats mono">
+                  <div><b>Manual Geometry:</b> H_B=8.761 m (shaft=8.777 m, tilt=3.41°, skew=0.5225 m) | D=REJ m (method_d_unavailable_or_rejected)</div>
+                  <div><b>Auto mask_v3:</b> H_B=9.171 m | Status: experimental_automatic_estimate | Review: True | Reasons: method_d:base_insufficient_camera_baseline;method_d:top_insufficient_camera_baseline;occlusion:top_near_dense_vegetation</div>
+                </div>
+              </div>
+              <div class="grid">
+            <div class="obs-card">
+              <img src="phase3_overlays/POLE-0001_obs1_gf0_overlay.jpg" loading="lazy" alt="POLE-0001_obs1_gf0" />
+              <div class="obs-body">
+                <div><strong>POLE-0001_obs1_gf0</strong> <span class='tag warn'>top_near_dense_vegetation</span></div>
+                <div class="mono">Manual H_B=9.094 m | span=681.58 px | tilt=3.19°</div>
+                <table class="mini">
+                  <tr><th>Method</th><th>Top Err</th><th>Base Err</th><th>Auto H_B</th><th>ms</th></tr>
+                  <tr><td>hough_v1</td><td>67.34 px</td><td>60.84 px</td><td>9.738</td><td>87.51</td></tr>
+                  <tr><td>contour_v2</td><td>31.66 px</td><td>89.3 px</td><td>9.518</td><td>243.97</td></tr>
+                  <tr><td><b>mask_v3</b></td><td><b>18.92 px</b></td><td><b>89.92 px</b></td><td><b>9.205</b></td><td>298.62</td></tr>
+                </table>
+              </div>
+            </div>
+            
+            <div class="obs-card">
+              <img src="phase3_overlays/POLE-0001_obs2_gf30_overlay.jpg" loading="lazy" alt="POLE-0001_obs2_gf30" />
+              <div class="obs-body">
+                <div><strong>POLE-0001_obs2_gf30</strong> <span class='tag ok'>unoccluded</span></div>
+                <div class="mono">Manual H_B=8.691 m | span=583.36 px | tilt=6.24°</div>
+                <table class="mini">
+                  <tr><th>Method</th><th>Top Err</th><th>Base Err</th><th>Auto H_B</th><th>ms</th></tr>
+                  <tr><td>hough_v1</td><td>67.21 px</td><td>124.09 px</td><td>9.756</td><td>64.89</td></tr>
+                  <tr><td>contour_v2</td><td>47.74 px</td><td>104.74 px</td><td>9.516</td><td>203.99</td></tr>
+                  <tr><td><b>mask_v3</b></td><td><b>31.6 px</b></td><td><b>58.23 px</b></td><td><b>8.827</b></td><td>276.19</td></tr>
+                </table>
+              </div>
+            </div>
+            
+            <div class="obs-card">
+              <img src="phase3_overlays/POLE-0001_obs3_gf15_overlay.jpg" loading="lazy" alt="POLE-0001_obs3_gf15" />
+              <div class="obs-body">
+                <div><strong>POLE-0001_obs3_gf15</strong> <span class='tag ok'>unoccluded</span></div>
+                <div class="mono">Manual H_B=8.761 m | span=593.94 px | tilt=0.03°</div>
+                <table class="mini">
+                  <tr><th>Method</th><th>Top Err</th><th>Base Err</th><th>Auto H_B</th><th>ms</th></tr>
+                  <tr><td>hough_v1</td><td>63.66 px</td><td>116.94 px</td><td>9.757</td><td>71.06</td></tr>
+                  <tr><td>contour_v2</td><td>40.48 px</td><td>117.48 px</td><td>9.561</td><td>212.26</td></tr>
+                  <tr><td><b>mask_v3</b></td><td><b>19.6 px</b></td><td><b>127.93 px</b></td><td><b>9.171</b></td><td>293.65</td></tr>
+                </table>
+              </div>
+            </div>
+            </div>
+            </section>
+            
+            <section class="asset-group">
+              <div class="asset-hdr">
+                <div>
+                  <h2>PHY-09 — last6 / POLE-0006 (lt_pole)</h2>
+                  <div class="mono">Split: Site2_Eval_AgrasenHT </div>
+                </div>
+                <div class="asset-stats mono">
+                  <div><b>Manual Geometry:</b> H_B=5.962 m (shaft=5.975 m, tilt=4.0°, skew=0.4278 m) | D=5.043 m (methods_agree)</div>
+                  <div><b>Auto mask_v3:</b> H_B=6.116 m | Status: experimental_automatic_estimate | Review: True | Reasons: method_b_d_moderate_discrepancy;large_ray_skew_or_tilted_pole_review</div>
+                </div>
+              </div>
+              <div class="grid">
+            <div class="obs-card">
+              <img src="phase3_overlays/POLE-0006_obs1_gf885_overlay.jpg" loading="lazy" alt="POLE-0006_obs1_gf885" />
+              <div class="obs-body">
+                <div><strong>POLE-0006_obs1_gf885</strong> <span class='tag ok'>unoccluded</span></div>
+                <div class="mono">Manual H_B=6.121 m | span=231.96 px | tilt=6.25°</div>
+                <table class="mini">
+                  <tr><th>Method</th><th>Top Err</th><th>Base Err</th><th>Auto H_B</th><th>ms</th></tr>
+                  <tr><td>hough_v1</td><td>14.42 px</td><td>13.0 px</td><td>6.601</td><td>10.42</td></tr>
+                  <tr><td>contour_v2</td><td>10.05 px</td><td>8.32 px</td><td>6.385</td><td>46.54</td></tr>
+                  <tr><td><b>mask_v3</b></td><td><b>4.08 px</b></td><td><b>7.4 px</b></td><td><b>6.009</b></td><td>147.34</td></tr>
+                </table>
+              </div>
+            </div>
+            
+            <div class="obs-card">
+              <img src="phase3_overlays/POLE-0006_obs2_gf1049_overlay.jpg" loading="lazy" alt="POLE-0006_obs2_gf1049" />
+              <div class="obs-body">
+                <div><strong>POLE-0006_obs2_gf1049</strong> <span class='tag ok'>unoccluded</span></div>
+                <div class="mono">Manual H_B=5.867 m | span=247.63 px | tilt=10.64°</div>
+                <table class="mini">
+                  <tr><th>Method</th><th>Top Err</th><th>Base Err</th><th>Auto H_B</th><th>ms</th></tr>
+                  <tr><td>hough_v1</td><td>11.08 px</td><td>90.38 px</td><td>FAIL</td><td>11.66</td></tr>
+                  <tr><td>contour_v2</td><td>12.16 px</td><td>3.58 px</td><td>6.157</td><td>52.68</td></tr>
+                  <tr><td><b>mask_v3</b></td><td><b>5.82 px</b></td><td><b>14.14 px</b></td><td><b>6.116</b></td><td>172.93</td></tr>
+                </table>
+              </div>
+            </div>
+            
+            <div class="obs-card">
+              <img src="phase3_overlays/POLE-0006_obs3_gf960_overlay.jpg" loading="lazy" alt="POLE-0006_obs3_gf960" />
+              <div class="obs-body">
+                <div><strong>POLE-0006_obs3_gf960</strong> <span class='tag ok'>unoccluded</span></div>
+                <div class="mono">Manual H_B=5.962 m | span=229.39 px | tilt=6.03°</div>
+                <table class="mini">
+                  <tr><th>Method</th><th>Top Err</th><th>Base Err</th><th>Auto H_B</th><th>ms</th></tr>
+                  <tr><td>hough_v1</td><td>19.12 px</td><td>71.15 px</td><td>FAIL</td><td>11.92</td></tr>
+                  <tr><td>contour_v2</td><td>11.56 px</td><td>10.67 px</td><td>6.413</td><td>48.31</td></tr>
+                  <tr><td><b>mask_v3</b></td><td><b>7.16 px</b></td><td><b>6.61 px</b></td><td><b>6.235</b></td><td>139.36</td></tr>
+                </table>
+              </div>
+            </div>
+            </div>
+            </section>
+            
+            <section class="asset-group">
+              <div class="asset-hdr">
+                <div>
+                  <h2>PHY-05 — ZP Quarter 2 / POLE-0033 (11kv_pole)</h2>
+                  <div class="mono">Split: Site1_Dev_ZP <span class='tag warn'>CROSS-SURVEY DUPLICATE CLUSTER</span></div>
+                </div>
+                <div class="asset-stats mono">
+                  <div><b>Manual Geometry:</b> H_B=8.438 m (shaft=8.438 m, tilt=1.16°, skew=0.1698 m) | D=8.609 m (methods_agree)</div>
+                  <div><b>Auto mask_v3:</b> H_B=8.881 m | Status: experimental_automatic_estimate | Review: True | Reasons: method_b_d_moderate_discrepancy;occlusion:base_possibly_occluded_by_vegetation</div>
+                </div>
+              </div>
+              <div class="grid">
+            <div class="obs-card">
+              <img src="phase3_overlays/POLE-0033_obs1_gf2623_overlay.jpg" loading="lazy" alt="POLE-0033_obs1_gf2623" />
+              <div class="obs-body">
+                <div><strong>POLE-0033_obs1_gf2623</strong> <span class='tag warn'>base_possibly_occluded_by_vegetation</span></div>
+                <div class="mono">Manual H_B=8.48 m | span=332.72 px | tilt=3.33°</div>
+                <table class="mini">
+                  <tr><th>Method</th><th>Top Err</th><th>Base Err</th><th>Auto H_B</th><th>ms</th></tr>
+                  <tr><td>hough_v1</td><td>22.36 px</td><td>18.26 px</td><td>8.905</td><td>17.18</td></tr>
+                  <tr><td>contour_v2</td><td>8.28 px</td><td>4.67 px</td><td>8.543</td><td>69.32</td></tr>
+                  <tr><td><b>mask_v3</b></td><td><b>23.35 px</b></td><td><b>17.44 px</b></td><td><b>7.691</b></td><td>123.35</td></tr>
+                </table>
+              </div>
+            </div>
+            
+            <div class="obs-card">
+              <img src="phase3_overlays/POLE-0033_obs2_gf2323_overlay.jpg" loading="lazy" alt="POLE-0033_obs2_gf2323" />
+              <div class="obs-body">
+                <div><strong>POLE-0033_obs2_gf2323</strong> <span class='tag warn'>base_possibly_occluded_by_vegetation</span></div>
+                <div class="mono">Manual H_B=8.438 m | span=281.98 px | tilt=0.2°</div>
+                <table class="mini">
+                  <tr><th>Method</th><th>Top Err</th><th>Base Err</th><th>Auto H_B</th><th>ms</th></tr>
+                  <tr><td>hough_v1</td><td>19.7 px</td><td>15.34 px</td><td>9.172</td><td>10.31</td></tr>
+                  <tr><td>contour_v2</td><td>29.12 px</td><td>26.03 px</td><td>9.437</td><td>63.35</td></tr>
+                  <tr><td><b>mask_v3</b></td><td><b>16.07 px</b></td><td><b>26.01 px</b></td><td><b>8.881</b></td><td>125.6</td></tr>
+                </table>
+              </div>
+            </div>
+            
+            <div class="obs-card">
+              <img src="phase3_overlays/POLE-0033_obs3_gf2548_overlay.jpg" loading="lazy" alt="POLE-0033_obs3_gf2548" />
+              <div class="obs-body">
+                <div><strong>POLE-0033_obs3_gf2548</strong> <span class='tag warn'>base_possibly_occluded_by_vegetation</span></div>
+                <div class="mono">Manual H_B=8.401 m | span=314.82 px | tilt=1.69°</div>
+                <table class="mini">
+                  <tr><th>Method</th><th>Top Err</th><th>Base Err</th><th>Auto H_B</th><th>ms</th></tr>
+                  <tr><td>hough_v1</td><td>30.45 px</td><td>25.25 px</td><td>9.416</td><td>17.11</td></tr>
+                  <tr><td>contour_v2</td><td>36.24 px</td><td>25.69 px</td><td>9.517</td><td>74.47</td></tr>
+                  <tr><td><b>mask_v3</b></td><td><b>38.09 px</b></td><td><b>28.36 px</b></td><td><b>9.538</b></td><td>134.72</td></tr>
+                </table>
+              </div>
+            </div>
+            </div>
+            </section>
+            
+            <section class="asset-group">
+              <div class="asset-hdr">
+                <div>
+                  <h2>PHY-10 — ZP Quarter 2 / POLE-0036 (11kv_pole)</h2>
+                  <div class="mono">Split: Site1_Dev_ZP </div>
+                </div>
+                <div class="asset-stats mono">
+                  <div><b>Manual Geometry:</b> H_B=8.057 m (shaft=8.057 m, tilt=0.21°, skew=0.0264 m) | D=REJ m (method_d_unavailable_or_rejected)</div>
+                  <div><b>Auto mask_v3:</b> H_B=11.874 m | Status: experimental_automatic_estimate | Review: True | Reasons: mad_outlier_rejected_count:1;method_d:base_excessive_multi_view_ray_residual;occlusion:base_possibly_occluded_by_vegetation</div>
+                </div>
+              </div>
+              <div class="grid">
+            <div class="obs-card">
+              <img src="phase3_overlays/POLE-0036_obs1_gf2803_overlay.jpg" loading="lazy" alt="POLE-0036_obs1_gf2803" />
+              <div class="obs-body">
+                <div><strong>POLE-0036_obs1_gf2803</strong> <span class='tag warn'>base_possibly_occluded_by_vegetation</span></div>
+                <div class="mono">Manual H_B=8.057 m | span=239.59 px | tilt=0.15°</div>
+                <table class="mini">
+                  <tr><th>Method</th><th>Top Err</th><th>Base Err</th><th>Auto H_B</th><th>ms</th></tr>
+                  <tr><td>hough_v1</td><td>175.05 px</td><td>37.23 px</td><td>13.339</td><td>18.55</td></tr>
+                  <tr><td>contour_v2</td><td>162.76 px</td><td>22.66 px</td><td>12.955</td><td>95.91</td></tr>
+                  <tr><td><b>mask_v3</b></td><td><b>134.98 px</b></td><td><b>6.04 px</b></td><td><b>11.874</b></td><td>111.47</td></tr>
+                </table>
+              </div>
+            </div>
+            
+            <div class="obs-card">
+              <img src="phase3_overlays/POLE-0036_obs2_gf3012_overlay.jpg" loading="lazy" alt="POLE-0036_obs2_gf3012" />
+              <div class="obs-body">
+                <div><strong>POLE-0036_obs2_gf3012</strong> <span class='tag ok'>unoccluded</span></div>
+                <div class="mono">Manual H_B=8.25 m | span=240.56 px | tilt=1.58°</div>
+                <table class="mini">
+                  <tr><th>Method</th><th>Top Err</th><th>Base Err</th><th>Auto H_B</th><th>ms</th></tr>
+                  <tr><td>hough_v1</td><td>16.38 px</td><td>78.14 px</td><td>9.9</td><td>12.23</td></tr>
+                  <tr><td>contour_v2</td><td>6.86 px</td><td>69.1 px</td><td>9.568</td><td>76.69</td></tr>
+                  <tr><td><b>mask_v3</b></td><td><b>21.85 px</b></td><td><b>49.84 px</b></td><td><b>8.662</b></td><td>144.11</td></tr>
+                </table>
+              </div>
+            </div>
+            
+            <div class="obs-card">
+              <img src="phase3_overlays/POLE-0036_obs3_gf2818_overlay.jpg" loading="lazy" alt="POLE-0036_obs3_gf2818" />
+              <div class="obs-body">
+                <div><strong>POLE-0036_obs3_gf2818</strong> <span class='tag warn'>base_possibly_occluded_by_vegetation</span></div>
+                <div class="mono">Manual H_B=7.32 m | span=150.7 px | tilt=1.82°</div>
+                <table class="mini">
+                  <tr><th>Method</th><th>Top Err</th><th>Base Err</th><th>Auto H_B</th><th>ms</th></tr>
+                  <tr><td>hough_v1</td><td>32.51 px</td><td>252.49 px</td><td>13.204</td><td>17.81</td></tr>
+                  <tr><td>contour_v2</td><td>21.71 px</td><td>249.24 px</td><td>12.886</td><td>75.12</td></tr>
+                  <tr><td><b>mask_v3</b></td><td><b>6.67 px</b></td><td><b>221.97 px</b></td><td><b>11.958</b></td><td>107.42</td></tr>
+                </table>
+              </div>
+            </div>
+            </div>
+            </section>
+            
+</body>
+</html>

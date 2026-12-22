@@ -1,0 +1,268 @@
+{
+  "drone_model": "DJI Mavic4 Pro L3A",
+  "camera_model": "Hasselblad L3D-100c",
+  "proto_identifier": "dvtm_Mavic4.proto",
+  "srt_gimbal_orientation_present": false,
+  "djmd_stream_present": true,
+  "recovery_status": "experimentally_recoverable_undocumented_protobuf",
+  "findings": [
+    "MP4 stream index 1 (djmd, CAM meta) has 1:1 packet count with video frames (10079 packets for Video, 381 packets for Atharv Hotel 0919).",
+    "Submessage 3->4->4 carries a 4-float unit quaternion (w, x, y, z) representing NED-referenced gimbal/camera orientation.",
+    "At non-nadir frames, decoded gimbal_roll is consistently 0.00 +- 0.01 deg, proving world-stabilized gimbal horizon reference and (w,x,y,z) ordering.",
+    "Visual verification on extracted frames confirms pitch=-90.0 deg matches nadir views, pitch=-65.3/-47.1 deg matches oblique views, and azimuth aligns with GPS flight track (16.3 vs 15.5 deg) and solar shadows (~305 deg WNW).",
+    "Submessage 3->2->23 carries zoom ratio (1.0 at 28mm, 1.67 at 47.4mm, 2.4524 at 70mm); submessage 3->2->38 carries (17805, 10015) matching 16:9 sensor active dimensions in micrometers."
+  ],
+  "blockers_for_production_use": [
+    "dvtm_Mavic4.proto is proprietary/undocumented by DJI; schema may change across firmware.",
+    "Verified camera intrinsics (fx, fy, cx, cy) and lens distortion coefficients are absent across 28-70mm zoom states.",
+    "Existing pipeline metadata/synchronizer modules do not parse djmd yet."
+  ],
+  "clips_inspected": [
+    {
+      "clip": "data\\raw\\Video\\DJI_20261015103036_0002_D.MP4",
+      "packet_count": 10079,
+      "samples": [
+        {
+          "packet_index": 0,
+          "pts_seconds": 0.0,
+          "quaternion_wxyz": [
+            0.544072,
+            0.451749,
+            -0.544006,
+            0.451627
+          ],
+          "decoded_euler_deg": {
+            "gimbal_yaw_deg": -21.886,
+            "gimbal_pitch_deg": -89.989,
+            "gimbal_roll_deg": 101.288,
+            "up_image_azimuth_deg": 79.402
+          },
+          "zoom_factor_f23": 1.67,
+          "sensor_readout_um_f38": [
+            17805,
+            10015
+          ],
+          "rel_alt_m": 31.727,
+          "gps": [
+            19.8372138,
+            75.8692828
+          ]
+        },
+        {
+          "packet_index": 1000,
+          "pts_seconds": 16.683333,
+          "quaternion_wxyz": [
+            0.544017,
+            0.451743,
+            -0.543992,
+            0.451715
+          ],
+          "decoded_euler_deg": {
+            "gimbal_yaw_deg": -8.534,
+            "gimbal_pitch_deg": -89.997,
+            "gimbal_roll_deg": 87.945,
+            "up_image_azimuth_deg": 79.411
+          },
+          "zoom_factor_f23": 1.67,
+          "sensor_readout_um_f38": [
+            17805,
+            10015
+          ],
+          "rel_alt_m": 31.717,
+          "gps": [
+            19.8372033,
+            75.8693395
+          ]
+        },
+        {
+          "packet_index": 2500,
+          "pts_seconds": 41.708333,
+          "quaternion_wxyz": [
+            0.769248,
+            -0.066701,
+            -0.630217,
+            -0.081449
+          ],
+          "decoded_euler_deg": {
+            "gimbal_yaw_deg": -12.098,
+            "gimbal_pitch_deg": -78.653,
+            "gimbal_roll_deg": 0.012,
+            "up_image_azimuth_deg": 347.914
+          },
+          "zoom_factor_f23": 1.67,
+          "sensor_readout_um_f38": [
+            17805,
+            10015
+          ],
+          "rel_alt_m": 31.659,
+          "gps": [
+            19.837173,
+            75.8696944
+          ]
+        },
+        {
+          "packet_index": 5000,
+          "pts_seconds": 83.416667,
+          "quaternion_wxyz": [
+            0.785069,
+            -0.110963,
+            -0.591324,
+            -0.147273
+          ],
+          "decoded_euler_deg": {
+            "gimbal_yaw_deg": -21.241,
+            "gimbal_pitch_deg": -73.976,
+            "gimbal_roll_deg": -0.011,
+            "up_image_azimuth_deg": 338.747
+          },
+          "zoom_factor_f23": 1.67,
+          "sensor_readout_um_f38": [
+            17805,
+            10015
+          ],
+          "rel_alt_m": 31.673,
+          "gps": [
+            19.8372102,
+            75.8697098
+          ]
+        },
+        {
+          "packet_index": 7500,
+          "pts_seconds": 125.125,
+          "quaternion_wxyz": [
+            0.728481,
+            -0.25523,
+            -0.53031,
+            -0.350634
+          ],
+          "decoded_euler_deg": {
+            "gimbal_yaw_deg": -51.409,
+            "gimbal_pitch_deg": -72.106,
+            "gimbal_roll_deg": 0.005,
+            "up_image_azimuth_deg": 308.597
+          },
+          "zoom_factor_f23": 2.4524,
+          "sensor_readout_um_f38": [
+            17805,
+            10015
+          ],
+          "rel_alt_m": 31.811,
+          "gps": [
+            19.8372041,
+            75.8697389
+          ]
+        },
+        {
+          "packet_index": 10000,
+          "pts_seconds": 166.833333,
+          "quaternion_wxyz": [
+            0.62005,
+            -0.267091,
+            -0.237079,
+            -0.698566
+          ],
+          "decoded_euler_deg": {
+            "gimbal_yaw_deg": -96.816,
+            "gimbal_pitch_deg": -41.848,
+            "gimbal_roll_deg": 0.001,
+            "up_image_azimuth_deg": 263.186
+          },
+          "zoom_factor_f23": 1.0,
+          "sensor_readout_um_f38": [
+            17805,
+            10015
+          ],
+          "rel_alt_m": 31.82,
+          "gps": [
+            19.8371457,
+            75.8696574
+          ]
+        }
+      ]
+    },
+    {
+      "clip": "data\\raw\\Atharv Hotel\\DJI_20261024105839_0919_D.MP4",
+      "packet_count": 381,
+      "samples": [
+        {
+          "packet_index": 0,
+          "pts_seconds": 0.0,
+          "quaternion_wxyz": [
+            0.669868,
+            0.226295,
+            -0.669845,
+            0.22666
+          ],
+          "decoded_euler_deg": {
+            "gimbal_yaw_deg": 105.075,
+            "gimbal_pitch_deg": -89.97,
+            "gimbal_roll_deg": -67.714,
+            "up_image_azimuth_deg": 37.361
+          },
+          "zoom_factor_f23": 1.0,
+          "sensor_readout_um_f38": [
+            17805,
+            10015
+          ],
+          "rel_alt_m": 17.429,
+          "gps": [
+            19.8565742,
+            75.8498987
+          ]
+        },
+        {
+          "packet_index": 190,
+          "pts_seconds": 3.169833,
+          "quaternion_wxyz": [
+            0.833501,
+            0.076254,
+            -0.534108,
+            0.11912
+          ],
+          "decoded_euler_deg": {
+            "gimbal_yaw_deg": 16.278,
+            "gimbal_pitch_deg": -65.302,
+            "gimbal_roll_deg": -0.018,
+            "up_image_azimuth_deg": 16.259
+          },
+          "zoom_factor_f23": 1.0,
+          "sensor_readout_um_f38": [
+            17805,
+            10015
+          ],
+          "rel_alt_m": 17.436,
+          "gps": [
+            19.8565983,
+            75.8499133
+          ]
+        },
+        {
+          "packet_index": 380,
+          "pts_seconds": 6.339667,
+          "quaternion_wxyz": [
+            0.907407,
+            0.056492,
+            -0.395772,
+            0.129561
+          ],
+          "decoded_euler_deg": {
+            "gimbal_yaw_deg": 16.253,
+            "gimbal_pitch_deg": -47.129,
+            "gimbal_roll_deg": -0.003,
+            "up_image_azimuth_deg": 16.249
+          },
+          "zoom_factor_f23": 1.0,
+          "sensor_readout_um_f38": [
+            17805,
+            10015
+          ],
+          "rel_alt_m": 17.433,
+          "gps": [
+            19.8566247,
+            75.8499209
+          ]
+        }
+      ]
+    }
+  ]
+}
